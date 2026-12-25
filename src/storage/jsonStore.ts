@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createEmptyStoreData } from '../models/index.ts';
-import type { TempoStoreData } from '../models/index.ts';
+import type { ExportFormat, ExportPayload, FocusSession, TempoStoreData } from '../models/index.ts';
 
 export type LoadRecoveryReason = 'missing' | 'corrupt' | 'invalid_schema';
 
@@ -73,6 +73,50 @@ export async function atomicWriteText(filePath: string, content: string): Promis
 
 export async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   await atomicWriteText(filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+export function serializeStoreToJson(data: TempoStoreData): string {
+  return `${JSON.stringify(data, null, 2)}\n`;
+}
+
+export function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+const CSV_HEADER = [
+  'id',
+  'date',
+  'phase',
+  'duration_minutes',
+  'completed',
+  'started_at',
+  'ended_at',
+  'task_id',
+  'habit_id',
+  'notes',
+].join(',');
+
+export function serializeSessionsToCsv(sessions: readonly FocusSession[]): string {
+  const lines: string[] = [CSV_HEADER];
+  for (const session of sessions) {
+    const row = [
+      session.id,
+      session.date,
+      session.phase,
+      String(session.durationMinutes),
+      String(session.completed),
+      session.startedAt,
+      session.endedAt,
+      session.taskId ?? '',
+      session.habitId ?? '',
+      session.notes ?? '',
+    ].map(escapeCsvCell);
+    lines.push(row.join(','));
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 export class JsonStore {
@@ -146,5 +190,38 @@ export class JsonStore {
     };
     await atomicWriteJson(this.filePath, saved);
     return saved;
+  }
+
+  async exportData(
+    data: TempoStoreData,
+    format: ExportFormat,
+    targetPath?: string,
+  ): Promise<ExportPayload> {
+    const exportedAt = new Date().toISOString();
+    let filename: string;
+    let content: string;
+    let recordCount: number;
+
+    if (format === 'json') {
+      filename = 'tempo-export.json';
+      content = serializeStoreToJson(data);
+      recordCount = data.habits.length + data.tasks.length + data.sessions.length;
+    } else {
+      filename = 'tempo-sessions.csv';
+      content = serializeSessionsToCsv(data.sessions);
+      recordCount = data.sessions.length;
+    }
+
+    if (targetPath !== undefined) {
+      await atomicWriteText(path.resolve(targetPath), content);
+    }
+
+    return {
+      format,
+      filename,
+      content,
+      recordCount,
+      exportedAt,
+    };
   }
 }
