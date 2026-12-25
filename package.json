@@ -1,0 +1,11 @@
+{
+  "name": "tempo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tempo - Terminal Habit & Focus Tracker (Node v22 native TypeScript)",
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "node --test tests/*.test.ts"
+  }
+}
