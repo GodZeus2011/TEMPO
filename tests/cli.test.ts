@@ -2,19 +2,27 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { getDefaultDataPath, runCli } from '../src/cli.ts';
 
-async function invokeCli(argv: readonly string[]): Promise<{
+async function invokeCli(
+  argv: readonly string[],
+  inputLines?: readonly string[],
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
 }> {
   const out: string[] = [];
   const err: string[] = [];
+  const stdin =
+    inputLines !== undefined ? Readable.from([`${inputLines.join('\n')}\n`]) : undefined;
   const code = await runCli(argv, {
     stdout: (text) => out.push(text),
     stderr: (text) => err.push(text),
+    stdin,
+    isTTY: inputLines !== undefined ? false : undefined,
   });
   return {
     code,
@@ -36,7 +44,7 @@ test('getDefaultDataPath points to ~/.tempo/tempo-data.json', () => {
   assert.equal(getDefaultDataPath(), path.join(os.homedir(), '.tempo', 'tempo-data.json'));
 });
 
-test('--help lists core commands and examples', async () => {
+test('--help lists all supported commands and examples without --demo', async () => {
   const res = await invokeCli(['--help']);
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
@@ -55,6 +63,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     const csvOut = path.join(dir, 'sessions.csv');
     const jsonOut = path.join(dir, 'backup.json');
 
+    // Add habits
     let res = await invokeCli([
       'habit',
       'add',
@@ -82,6 +91,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     ]);
     assert.equal(res.code, 0);
 
+    // Mark habit done & list
     res = await invokeCli([
       'habit',
       'done',
@@ -98,6 +108,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     assert.match(res.stdout, /Deep Work/);
     assert.match(res.stdout, /Code Review/);
 
+    // Add task & list
     res = await invokeCli([
       'task',
       'add',
@@ -116,6 +127,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Build Tempo CLI/);
 
+    // Log session linked to task and habit
     res = await invokeCli([
       'log',
       '50',
@@ -133,6 +145,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Logged 50m work session on 2026-12-25/);
 
+    // Dry-run timer logs a completed session cleanly
     res = await invokeCli([
       'timer',
       'start',
@@ -150,10 +163,12 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Completed and saved 25m focus session/);
 
+    // Mark task done
     res = await invokeCli(['task', 'done', 'Build Tempo CLI', '--data', dataPath]);
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Completed task "Build Tempo CLI"/);
 
+    // Summary shows both weekly summary table and focus heatmap from saved data
     res = await invokeCli(['summary', '--date', '2026-12-25', '--data', dataPath]);
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Weekly Summary \(2026-12-21 to 2026-12-27\)/);
@@ -161,6 +176,7 @@ test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summa
     assert.match(res.stdout, /Weekly Focus Heatmap/);
     assert.match(res.stdout, /Legend:/);
 
+    // Export CSV and JSON
     res = await invokeCli(['export', '--format', 'csv', '--out', csvOut, '--data', dataPath]);
     assert.equal(res.code, 0);
     const csvContent = await readFile(csvOut, 'utf8');
@@ -198,5 +214,42 @@ test('error paths return exit code 1 with descriptive stderr messages', async ()
     res = await invokeCli(['export', '--format', 'xml', '--data', dataPath]);
     assert.equal(res.code, 1);
     assert.match(res.stderr, /format/);
+
   });
 });
+
+test('interactive menu non-TTY fallback adds habit, displays summary & heatmap, and quits cleanly', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+    const res = await invokeCli(
+      ['--data', dataPath, '--date', '2026-12-25'],
+      [
+        '1',          // Habits
+        '3',          // Add Habit
+        'Meditation', // name
+        '1',          // daily
+        '20',         // target minutes
+        '4',          // Back to main menu
+        '4',          // Summary & Heatmap
+        '',           // Press Enter
+        'q',          // Quit
+      ],
+    );
+
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, '');
+    assert.match(res.stdout, /TEMPO - Terminal Habit & Focus Tracker/);
+    assert.match(res.stdout, /Added habit "Meditation"/);
+    assert.match(res.stdout, /Weekly Summary/);
+    assert.match(res.stdout, /Weekly Focus Heatmap/);
+    assert.match(res.stdout, /Legend:/);
+    assert.match(res.stdout, /Goodbye!/);
+
+    const saved = JSON.parse(await readFile(dataPath, 'utf8'));
+    assert.equal(saved.habits.length, 1);
+    assert.equal(saved.habits[0].name, 'Meditation');
+    assert.equal(saved.habits[0].frequency, 'daily');
+    assert.equal(saved.habits[0].targetMinutesPerDay, 20);
+  });
+});
+

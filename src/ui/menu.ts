@@ -694,6 +694,42 @@ async function handleTasksMenu(
   }
 }
 
+async function handleLogSession(
+  session: TerminalSession,
+  store: JsonStore,
+  referenceDate: ISODateString,
+): Promise<void> {
+  const rawMinutes = await session.promptText('Focus duration in minutes', '25');
+  if (rawMinutes === null) {
+    return;
+  }
+  const durationMinutes = validatePositiveInteger(Number(rawMinutes), 'minutes', 1440);
+
+  const loaded = await store.load();
+  const tracker = new TempoTracker(loaded.data);
+  const data = tracker.getData();
+
+  const task = await pickOptionalTask(session, data.tasks);
+  const habit = await pickOptionalHabit(session, data.habits);
+  const rawNotes = await session.promptText('Notes (optional)');
+  if (rawNotes === null) {
+    return;
+  }
+  const notes = rawNotes.length > 0 ? rawNotes : undefined;
+
+  const logged = tracker.logSession({
+    phase: 'work',
+    durationMinutes,
+    date: referenceDate,
+    taskId: task?.id,
+    habitId: habit?.id,
+    notes,
+  });
+  await store.save(tracker.getData());
+  session.writeLine(`Logged ${logged.durationMinutes}m work session on ${logged.date}.`);
+  await session.waitForEnter();
+}
+
 async function handleSummary(
   session: TerminalSession,
   store: JsonStore,
@@ -776,6 +812,7 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
         [
           { value: 'habits', label: 'Habits' },
           { value: 'tasks', label: 'Tasks' },
+          { value: 'log', label: 'Log Focus Session' },
           { value: 'summary', label: 'Summary & Heatmap' },
           { value: 'export', label: 'Export Data' },
           { value: 'quit', label: 'Quit' },
@@ -795,6 +832,9 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
             break;
           case 'tasks':
             await handleTasksMenu(session, options.store);
+            break;
+          case 'log':
+            await handleLogSession(session, options.store, options.referenceDate);
             break;
           case 'summary':
             await handleSummary(session, options.store, options.referenceDate);
