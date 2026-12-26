@@ -1,0 +1,427 @@
+import readline from 'node:readline';
+import type { ISODateString } from '../models/index.ts';
+import type { JsonStore } from '../storage/index.ts';
+
+const ANSI_CLEAR = '\x1b[2J\x1b[H';
+const ANSI_HIDE_CURSOR = '\x1b[?25l';
+const ANSI_SHOW_CURSOR = '\x1b[?25h';
+const ANSI_BOLD = '\x1b[1m';
+const ANSI_CYAN = '\x1b[1;36m';
+const ANSI_DIM = '\x1b[2m';
+const ANSI_RESET = '\x1b[0m';
+const ABORT_SENTINEL = '__ABORT__';
+
+export interface MenuOption<T extends string = string> {
+  value: T;
+  label: string;
+  hint?: string;
+}
+
+export interface InteractiveMenuOptions {
+  store: JsonStore;
+  referenceDate: ISODateString;
+  input?: NodeJS.ReadableStream;
+  write?: (chunk: string) => void;
+  writeLine?: (line: string) => void;
+  isTTY?: boolean;
+}
+
+interface SelectConfig {
+  header?: string;
+  allowQuitShortcut?: boolean;
+  allowEscapeBack?: boolean;
+  footerHint?: string;
+}
+
+interface KeypressInfo {
+  name?: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  sequence?: string;
+}
+
+class TerminalSession {
+  private readonly input: NodeJS.ReadableStream;
+  private readonly writeFn: (chunk: string) => void;
+  private readonly writeLineFn: (line: string) => void;
+  private readonly tty: boolean;
+  private readonly lineQueue: string[];
+  private readonly lineWaiters: Array<(line: string | null) => void>;
+  private rl: readline.Interface | null;
+  private closed: boolean;
+  private keypressInitialized: boolean;
+
+  constructor(
+    input: NodeJS.ReadableStream,
+    writeFn: (chunk: string) => void,
+    writeLineFn: (line: string) => void,
+    tty: boolean,
+  ) {
+    this.input = input;
+    this.writeFn = writeFn;
+    this.writeLineFn = writeLineFn;
+    this.tty = tty;
+    this.lineQueue = [];
+    this.lineWaiters = [];
+    this.rl = null;
+    this.closed = false;
+    this.keypressInitialized = false;
+
+    if (!this.tty) {
+      const iface = readline.createInterface({
+        input: this.input,
+        crlfDelay: Infinity,
+      });
+      iface.on('line', (line) => {
+        const waiter = this.lineWaiters.shift();
+        if (waiter) {
+          waiter(line);
+        } else {
+          this.lineQueue.push(line);
+        }
+      });
+      iface.on('close', () => {
+        this.closed = true;
+        while (this.lineWaiters.length > 0) {
+          const waiter = this.lineWaiters.shift();
+          waiter?.(null);
+        }
+      });
+      this.rl = iface;
+    }
+  }
+
+  isTTY(): boolean {
+    return this.tty;
+  }
+
+  write(chunk: string): void {
+    this.writeFn(chunk);
+  }
+
+  writeLine(line: string): void {
+    this.writeLineFn(line);
+  }
+
+  clearScreen(): void {
+    if (this.tty) {
+      this.writeFn(ANSI_CLEAR);
+    }
+  }
+
+  private ensureKeypressEvents(): void {
+    if (!this.keypressInitialized) {
+      readline.emitKeypressEvents(this.input);
+      this.keypressInitialized = true;
+    }
+  }
+
+  private setRawMode(enabled: boolean): void {
+    const stream = this.input as NodeJS.ReadStream;
+    if (this.tty && typeof stream.setRawMode === 'function') {
+      stream.setRawMode(enabled);
+    }
+  }
+
+  private readQueuedLine(): Promise<string | null> {
+    if (this.lineQueue.length > 0) {
+      return Promise.resolve(this.lineQueue.shift()!);
+    }
+    if (this.closed) {
+      return Promise.resolve(null);
+    }
+    return new Promise<string | null>((resolve) => {
+      this.lineWaiters.push(resolve);
+    });
+  }
+
+  private renderRawMenu<T extends string>(
+    title: string,
+    options: readonly MenuOption<T>[],
+    selectedIndex: number,
+    config: SelectConfig,
+  ): void {
+    const lines: string[] = [];
+    if (config.header) {
+      lines.push(config.header);
+      lines.push('');
+    }
+    lines.push(`${ANSI_BOLD}${title}${ANSI_RESET}`);
+    lines.push('');
+    for (let i = 0; i < options.length; i += 1) {
+      const opt = options[i];
+      const num = `${i + 1}.`;
+      const hint = opt.hint ? ` ${ANSI_DIM}(${opt.hint})${ANSI_RESET}` : '';
+      if (i === selectedIndex) {
+        lines.push(`${ANSI_CYAN}> ${num} ${opt.label}${ANSI_RESET}${hint}`);
+      } else {
+        lines.push(`  ${num} ${opt.label}${hint}`);
+      }
+    }
+    lines.push('');
+    const defaultHint = config.allowQuitShortcut
+      ? `Use Up/Down + Enter, 1-${Math.min(options.length, 9)}, or q to quit`
+      : config.allowEscapeBack
+        ? `Use Up/Down + Enter, 1-${Math.min(options.length, 9)}, or Esc to go back`
+        : `Use Up/Down + Enter or 1-${Math.min(options.length, 9)}`;
+    lines.push(`${ANSI_DIM}${config.footerHint ?? defaultHint}${ANSI_RESET}`);
+    this.writeFn(`${ANSI_CLEAR}${lines.join('\n')}\n`);
+  }
+
+  async select<T extends string>(
+    title: string,
+    options: readonly MenuOption<T>[],
+    config: SelectConfig = {},
+  ): Promise<T | null> {
+    if (options.length === 0) {
+      return null;
+    }
+
+    if (!this.tty) {
+      if (config.header) {
+        this.writeLine(config.header);
+        this.writeLine('');
+      }
+      this.writeLine(title);
+      for (let i = 0; i < options.length; i += 1) {
+        const opt = options[i];
+        const hint = opt.hint ? ` (${opt.hint})` : '';
+        this.writeLine(`  ${i + 1}. ${opt.label}${hint}`);
+      }
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        this.write('Select option: ');
+        const line = await this.readQueuedLine();
+        if (line === null) {
+          return null;
+        }
+        const trimmed = line.trim();
+        if (trimmed.length === 0) {
+          if (attempt === 0) {
+            this.writeLine('Please enter a number or option name.');
+            continue;
+          }
+          return null;
+        }
+
+        const lower = trimmed.toLowerCase();
+        if (config.allowQuitShortcut && lower === 'q') {
+          const quitOpt = options.find((o) => o.value === 'quit');
+          return quitOpt ? quitOpt.value : ('quit' as T);
+        }
+        if (config.allowEscapeBack && (lower === 'b' || lower === 'back')) {
+          return null;
+        }
+
+        if (/^\d+$/.test(trimmed)) {
+          const idx = Number(trimmed) - 1;
+          if (idx >= 0 && idx < options.length) {
+            return options[idx].value;
+          }
+        }
+
+        const byValueOrLabel = options.find(
+          (o) => o.value.toLowerCase() === lower || o.label.toLowerCase() === lower,
+        );
+        if (byValueOrLabel) {
+          return byValueOrLabel.value;
+        }
+
+        this.writeLine(`Invalid selection: "${trimmed}".`);
+      }
+      return null;
+    }
+
+    this.ensureKeypressEvents();
+    let selectedIndex = 0;
+    this.writeFn(ANSI_HIDE_CURSOR);
+    this.setRawMode(true);
+    this.input.resume();
+    this.renderRawMenu(title, options, selectedIndex, config);
+
+    try {
+      const result = await new Promise<string | null>((resolve) => {
+        const onKeypress = (str: string | undefined, key: KeypressInfo | undefined): void => {
+          if (key?.ctrl && key.name === 'c') {
+            this.input.removeListener('keypress', onKeypress);
+            resolve(ABORT_SENTINEL);
+            return;
+          }
+          if (key?.name === 'up' || key?.name === 'k') {
+            selectedIndex = (selectedIndex - 1 + options.length) % options.length;
+            this.renderRawMenu(title, options, selectedIndex, config);
+            return;
+          }
+          if (key?.name === 'down' || key?.name === 'j') {
+            selectedIndex = (selectedIndex + 1) % options.length;
+            this.renderRawMenu(title, options, selectedIndex, config);
+            return;
+          }
+          if (key?.name === 'return' || key?.name === 'enter') {
+            this.input.removeListener('keypress', onKeypress);
+            resolve(options[selectedIndex].value);
+            return;
+          }
+          if (key?.name === 'escape' && config.allowEscapeBack) {
+            this.input.removeListener('keypress', onKeypress);
+            resolve(null);
+            return;
+          }
+          const ch = str ?? key?.sequence ?? '';
+          if (config.allowQuitShortcut && ch.toLowerCase() === 'q') {
+            this.input.removeListener('keypress', onKeypress);
+            const quitOpt = options.find((o) => o.value === 'quit');
+            resolve(quitOpt ? quitOpt.value : 'quit');
+            return;
+          }
+          if (/^[1-9]$/.test(ch)) {
+            const idx = Number(ch) - 1;
+            if (idx >= 0 && idx < options.length) {
+              this.input.removeListener('keypress', onKeypress);
+              resolve(options[idx].value);
+            }
+          }
+        };
+        this.input.on('keypress', onKeypress);
+      });
+
+      if (result === ABORT_SENTINEL) {
+        return null;
+      }
+      return result as T | null;
+    } finally {
+      this.setRawMode(false);
+      this.writeFn(ANSI_SHOW_CURSOR);
+    }
+  }
+
+  async promptText(label: string, defaultValue?: string): Promise<string | null> {
+    const suffix = defaultValue !== undefined ? ` [${defaultValue}]` : '';
+    const prompt = `${label}${suffix}: `;
+
+    if (!this.tty) {
+      this.write(prompt);
+      const line = await this.readQueuedLine();
+      if (line === null) {
+        return null;
+      }
+      const trimmed = line.trim();
+      if (trimmed.length === 0 && defaultValue !== undefined) {
+        return defaultValue;
+      }
+      return trimmed;
+    }
+
+    this.setRawMode(false);
+    this.writeFn(ANSI_SHOW_CURSOR);
+
+    return await new Promise<string | null>((resolve) => {
+      let answered = false;
+      const iface = readline.createInterface({
+        input: this.input,
+        output: process.stdout,
+        terminal: true,
+      });
+      iface.once('SIGINT', () => {
+        if (!answered) {
+          answered = true;
+          iface.close();
+          resolve(null);
+        }
+      });
+      iface.once('close', () => {
+        if (!answered) {
+          answered = true;
+          resolve(null);
+        }
+      });
+      iface.question(prompt, (answer) => {
+        if (answered) {
+          return;
+        }
+        answered = true;
+        iface.close();
+        const trimmed = answer.trim();
+        if (trimmed.length === 0 && defaultValue !== undefined) {
+          resolve(defaultValue);
+          return;
+        }
+        resolve(trimmed);
+      });
+    });
+  }
+
+  async waitForEnter(message = 'Press Enter to return to menu...'): Promise<void> {
+    if (!this.tty) {
+      this.writeLine(message);
+      await this.readQueuedLine();
+      return;
+    }
+
+    this.writeLine(`\n${ANSI_DIM}${message}${ANSI_RESET}`);
+    this.ensureKeypressEvents();
+    this.setRawMode(true);
+    this.input.resume();
+    try {
+      await new Promise<void>((resolve) => {
+        const onKeypress = (_str: string | undefined, key: KeypressInfo | undefined): void => {
+          if (
+            key?.name === 'return' ||
+            key?.name === 'enter' ||
+            key?.name === 'space' ||
+            key?.name === 'escape' ||
+            (key?.ctrl && key.name === 'c')
+          ) {
+            this.input.removeListener('keypress', onKeypress);
+            resolve();
+          }
+        };
+        this.input.on('keypress', onKeypress);
+      });
+    } finally {
+      this.setRawMode(false);
+      this.writeFn(ANSI_SHOW_CURSOR);
+    }
+  }
+
+  close(): void {
+    if (this.tty) {
+      this.setRawMode(false);
+      this.writeFn(ANSI_SHOW_CURSOR);
+      const stream = this.input as NodeJS.ReadStream;
+      if (typeof stream.pause === 'function') {
+        stream.pause();
+      }
+    }
+    if (this.rl !== null) {
+      this.rl.close();
+      this.rl = null;
+    }
+  }
+}
+
+export async function runInteractiveMenu(options: InteractiveMenuOptions): Promise<number> {
+  const input = options.input ?? process.stdin;
+  const write = options.write ?? ((chunk: string) => {
+    process.stdout.write(chunk);
+  });
+  const writeLine = options.writeLine ?? ((line: string) => {
+    process.stdout.write(`${line}\n`);
+  });
+  const readStream = input as NodeJS.ReadStream;
+  const tty =
+    options.isTTY !== undefined
+      ? options.isTTY
+      : Boolean(readStream.isTTY) && typeof readStream.setRawMode === 'function';
+
+  const session = new TerminalSession(input, write, writeLine, tty);
+  try {
+    await session.select('Main Menu', [{ value: 'quit', label: 'Quit' }], {
+      allowQuitShortcut: true,
+    });
+    session.writeLine('Goodbye!');
+    return 0;
+  } finally {
+    session.close();
+  }
+}

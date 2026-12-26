@@ -10,3 +10,6 @@ export {
   renderHabitsTable,
   renderTasksTable,
 } from './formatters.ts';
+
+export { runInteractiveMenu } from './menu.ts';
+export type { InteractiveMenuOptions, MenuOption } from './menu.ts';
