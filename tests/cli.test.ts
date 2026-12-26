@@ -43,12 +43,13 @@ test('--help lists core commands and examples', async () => {
   assert.match(res.stdout, /habit add/);
   assert.match(res.stdout, /task add/);
   assert.match(res.stdout, /log <minutes>/);
+  assert.match(res.stdout, /timer start/);
   assert.match(res.stdout, /summary/);
   assert.match(res.stdout, /export --format/);
   assert.match(res.stdout, /Examples:/);
 });
 
-test('interactive CLI commands persist habits, tasks, logs, summary, and exports', async () => {
+test('interactive CLI commands persist habits, tasks, logs, timer dry-run, summary, and exports', async () => {
   await withTempDir(async (dir) => {
     const dataPath = path.join(dir, 'tempo-data.json');
     const csvOut = path.join(dir, 'sessions.csv');
@@ -132,6 +133,23 @@ test('interactive CLI commands persist habits, tasks, logs, summary, and exports
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Logged 50m work session on 2026-12-25/);
 
+    res = await invokeCli([
+      'timer',
+      'start',
+      '25',
+      '--task',
+      'Build Tempo CLI',
+      '--habit',
+      'Deep Work',
+      '--dry-run',
+      '--date',
+      '2026-12-25',
+      '--data',
+      dataPath,
+    ]);
+    assert.equal(res.code, 0);
+    assert.match(res.stdout, /Completed and saved 25m focus session/);
+
     res = await invokeCli(['task', 'done', 'Build Tempo CLI', '--data', dataPath]);
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Completed task "Build Tempo CLI"/);
@@ -139,7 +157,7 @@ test('interactive CLI commands persist habits, tasks, logs, summary, and exports
     res = await invokeCli(['summary', '--date', '2026-12-25', '--data', dataPath]);
     assert.equal(res.code, 0);
     assert.match(res.stdout, /Weekly Summary \(2026-12-21 to 2026-12-27\)/);
-    assert.match(res.stdout, /50m/);
+    assert.match(res.stdout, /1h 15m/);
     assert.match(res.stdout, /Weekly Focus Heatmap/);
     assert.match(res.stdout, /Legend:/);
 
@@ -148,6 +166,7 @@ test('interactive CLI commands persist habits, tasks, logs, summary, and exports
     const csvContent = await readFile(csvOut, 'utf8');
     assert.match(csvContent, /CLI upgrade/);
     assert.match(csvContent, /,50,true,/);
+    assert.match(csvContent, /,25,true,/);
 
     res = await invokeCli(['export', '--format', 'json', '--out', jsonOut, '--data', dataPath]);
     assert.equal(res.code, 0);
@@ -155,6 +174,29 @@ test('interactive CLI commands persist habits, tasks, logs, summary, and exports
     assert.equal(jsonData.habits.length, 2);
     assert.equal(jsonData.tasks.length, 1);
     assert.equal(jsonData.tasks[0].status, 'done');
-    assert.equal(jsonData.sessions.length, 1);
+    assert.equal(jsonData.tasks[0].completedPomodoros, 2);
+    assert.equal(jsonData.sessions.length, 2);
+  });
+});
+
+test('error paths return exit code 1 with descriptive stderr messages', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+
+    let res = await invokeCli(['unknown-cmd', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /Unknown command/);
+
+    res = await invokeCli(['habit', 'done', 'Missing Habit', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /not found/i);
+
+    res = await invokeCli(['task', 'done', 'Missing Task', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /not found/i);
+
+    res = await invokeCli(['export', '--format', 'xml', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /format/);
   });
 });
