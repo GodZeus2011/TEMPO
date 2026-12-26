@@ -303,6 +303,49 @@ test('interactive menu non-TTY fallback adds habit, displays summary & heatmap, 
   });
 });
 
+test('interactive menu Help / How to Use and Remove Habit / Task flows work cleanly', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+    await invokeCli(['habit', 'add', 'Reading', '--data', dataPath]);
+    await invokeCli(['task', 'add', 'Read Ch 1', '--habit', 'Reading', '--data', dataPath]);
+
+    const res = await invokeCli(
+      ['--data', dataPath, '--date', '2026-12-25'],
+      [
+        '7', // Help / How to Use
+        '',  // Press Enter
+        '2', // Habits
+        '4', // Remove Habit
+        '1', // Select Reading
+        'n', // Cancel removal
+        '4', // Remove Habit
+        '1', // Select Reading
+        'y', // Confirm removal
+        '5', // Back
+        '3', // Tasks
+        '4', // Remove Task
+        '1', // Select Read Ch 1
+        'y', // Confirm removal
+        '5', // Back
+        '8', // Quit
+      ],
+    );
+
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, '');
+    assert.match(res.stdout, /HOW TO USE TEMPO/);
+    assert.match(res.stdout, /Pomodoro Timer:/);
+    assert.match(res.stdout, /Removal cancelled\./);
+    assert.match(res.stdout, /Removed habit "Reading"\./);
+    assert.match(res.stdout, /Removed task "Read Ch 1"\./);
+    assert.match(res.stdout, /Goodbye!/);
+
+    const saved = JSON.parse(await readFile(dataPath, 'utf8'));
+    assert.equal(saved.habits.length, 0);
+    assert.equal(saved.tasks.length, 0);
+  });
+});
+
 test('interactive menu non-TTY logs session, runs instant timer, and exits cleanly on EOF', async () => {
   await withTempDir(async (dir) => {
     const dataPath = path.join(dir, 'tempo-data.json');
