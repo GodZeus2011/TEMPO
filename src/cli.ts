@@ -9,6 +9,7 @@ import {
   calculateWeeklySummary,
 } from './analytics/index.ts';
 import {
+  PomodoroTimer,
   TempoTracker,
   ValidationError,
   toISODate,
@@ -20,10 +21,13 @@ import {
   validatePositiveInteger,
   validateTaskPriority,
 } from './core/index.ts';
-import type { Habit, Task } from './models/index.ts';
+import type { Habit, ISODateString, Task } from './models/index.ts';
 import { JsonStore } from './storage/index.ts';
 import {
+  formatClock,
   renderHabitsTable,
+  renderPomodoroBanner,
+  renderProgressBar,
   renderTasksTable,
   renderWeeklyHeatmap,
   renderWeeklySummary,
@@ -137,6 +141,7 @@ function formatHelp(): string {
     '  task done "<title>"',
     '  task list',
     '  log <minutes> [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--phase work|short_break|long_break]',
+    '  timer start [minutes] [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--dry-run]',
     '  summary',
     '  export --format csv|json [--out <file>]',
     '',
@@ -145,9 +150,157 @@ function formatHelp(): string {
     '  node src/cli.ts habit done "Deep Work"',
     '  node src/cli.ts task add "Ship CLI" --priority high --est 4',
     '  node src/cli.ts log 50 --task "Ship CLI" --habit "Deep Work" --notes "Focused sprint"',
+    '  node src/cli.ts timer start 25 --task "Ship CLI"',
     '  node src/cli.ts summary',
     '  node src/cli.ts export --format csv --out sessions.csv',
   ].join('\n');
+}
+
+async function runTimerCommand(
+  subcommand: string | undefined,
+  minutesArg: string | undefined,
+  flags: Map<string, string>,
+  referenceDate: ISODateString,
+  store: JsonStore,
+  tracker: TempoTracker,
+  io: CliIO,
+): Promise<number> {
+  if (subcommand !== 'start') {
+    throw new ValidationError(
+      'timer',
+      'usage: timer start [minutes] [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--dry-run]',
+    );
+  }
+
+  const data = tracker.getData();
+  const minutes =
+    minutesArg !== undefined
+      ? validatePositiveInteger(Number(minutesArg), 'minutes', 180)
+      : data.config.workMinutes;
+
+  const task = flags.has('task') ? findTaskByNameOrId(data.tasks, flags.get('task')!) : undefined;
+  const habit = flags.has('habit')
+    ? findHabitByNameOrId(data.habits, flags.get('habit')!)
+    : undefined;
+  const notes = flags.has('notes')
+    ? validateNonEmptyText(flags.get('notes')!, 'notes', 500)
+    : undefined;
+  const isInstant = flags.has('dry-run') || flags.has('instant');
+
+  const timerClock = flags.has('date')
+    ? new Date(`${referenceDate}T12:00:00.000Z`)
+    : new Date();
+  const timer = new PomodoroTimer(
+    { ...data.config, workMinutes: minutes },
+    () => timerClock,
+  );
+  const startedState = timer.start({
+    taskId: task?.id,
+    habitId: habit?.id,
+    phase: 'work',
+  });
+  io.stdout(renderPomodoroBanner(startedState));
+
+  if (isInstant) {
+    const result = timer.tick(minutes * 60);
+    if (result.completedSession !== null) {
+      const session =
+        notes !== undefined
+          ? { ...result.completedSession, notes }
+          : result.completedSession;
+      tracker.recordCompletedPomodoro(session);
+      await store.save(tracker.getData());
+    }
+    io.stdout(renderPomodoroBanner(result.state));
+    io.stdout(`Completed and saved ${minutes}m focus session on ${referenceDate}.`);
+    return 0;
+  }
+
+  const totalSeconds = minutes * 60;
+  let elapsedSeconds = 0;
+  let settled = false;
+  const isTty = io === DEFAULT_IO && process.stdout.isTTY === true;
+
+  io.stdout('Press Ctrl+C to stop and save elapsed focus time.');
+
+  return await new Promise<number>((resolve, reject) => {
+    const cleanup = (): void => {
+      clearInterval(interval);
+      process.removeListener('SIGINT', onSigint);
+    };
+
+    const onSigint = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      if (isTty) {
+        process.stdout.write('\n');
+      }
+      if (elapsedSeconds > 0) {
+        const loggedMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
+        tracker.logSession({
+          phase: 'work',
+          durationMinutes: loggedMinutes,
+          completed: false,
+          date: toISODate(new Date()),
+          taskId: task?.id,
+          habitId: habit?.id,
+          notes,
+        });
+        store
+          .save(tracker.getData())
+          .then(() => {
+            io.stdout(
+              `Timer stopped after ${formatClock(elapsedSeconds)}. Saved partial session (${loggedMinutes}m).`,
+            );
+            resolve(0);
+          })
+          .catch(reject);
+      } else {
+        io.stdout('Timer cancelled before any elapsed time.');
+        resolve(0);
+      }
+    };
+
+    process.once('SIGINT', onSigint);
+
+    const interval = setInterval(() => {
+      if (settled) {
+        return;
+      }
+      elapsedSeconds += 1;
+      const tickResult = timer.tick(1);
+      const line = `[TIMER] ${formatClock(tickResult.state.remainingSeconds)} remaining ${renderProgressBar(elapsedSeconds, totalSeconds, 20)}`;
+      if (isTty) {
+        process.stdout.write(`\r${line}`);
+      } else {
+        io.stdout(line);
+      }
+
+      if (tickResult.completedSession !== null) {
+        settled = true;
+        cleanup();
+        if (isTty) {
+          process.stdout.write('\n');
+        }
+        const session =
+          notes !== undefined
+            ? { ...tickResult.completedSession, notes }
+            : tickResult.completedSession;
+        tracker.recordCompletedPomodoro(session);
+        store
+          .save(tracker.getData())
+          .then(() => {
+            io.stdout(renderPomodoroBanner(tickResult.state));
+            io.stdout(`Completed and saved ${minutes}m focus session.`);
+            resolve(0);
+          })
+          .catch(reject);
+      }
+    }, 1000);
+  });
 }
 
 export async function runCli(
@@ -280,6 +433,17 @@ export async function runCli(
         await store.save(tracker.getData());
         io.stdout(`Logged ${session.durationMinutes}m ${session.phase} session on ${session.date}`);
         return 0;
+      }
+      case 'timer': {
+        return await runTimerCommand(
+          positional[1],
+          positional[2],
+          flags,
+          referenceDate,
+          store,
+          tracker,
+          io,
+        );
       }
       case 'summary': {
         const data = tracker.getData();
