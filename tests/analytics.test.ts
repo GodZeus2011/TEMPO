@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   calculateDailyTotals,
+  calculateFocusStreak,
   calculateStreaks,
   calculateWeeklySummary,
   getWeekDates,
@@ -59,7 +60,8 @@ test('getWeekDates returns Monday through Sunday for any day in the week', () =>
   assert.equal(fromSunday[6], '2026-12-27');
 });
 
-test('calculateStreaks handles empty input and active run ending on referenceDate', () => {
+test('calculateStreaks handles duplicates, unsorted input, grace yesterday, stale streaks, and future dates', () => {
+  // Empty
   assert.deepEqual(calculateStreaks([], '2026-12-25'), {
     currentStreak: 0,
     longestStreak: 0,
@@ -67,13 +69,34 @@ test('calculateStreaks handles empty input and active run ending on referenceDat
     lastActiveDate: null,
   });
 
-  const dates = ['2026-12-23', '2026-12-24', '2026-12-25'];
+  // Unsorted with duplicates and a longer earlier run
+  const dates = [
+    '2026-12-10',
+    '2026-12-11',
+    '2026-12-12',
+    '2026-12-13',
+    '2026-12-11', // duplicate
+    '2026-12-23',
+    '2026-12-24',
+    '2026-12-24', // duplicate
+    '2026-12-30', // future relative to referenceDate 2026-12-25
+  ];
+
+  // Reference is day after 2026-12-24 -> yesterday grace keeps current streak at 2
   assert.deepEqual(calculateStreaks(dates, '2026-12-25'), {
-    currentStreak: 3,
-    longestStreak: 3,
-    totalActiveDays: 3,
-    lastActiveDate: '2026-12-25',
+    currentStreak: 2,
+    longestStreak: 4,
+    totalActiveDays: 6,
+    lastActiveDate: '2026-12-24',
   });
+
+  // Stale streak (2 days gap before referenceDate) -> currentStreak is 0
+  assert.equal(calculateStreaks(dates, '2026-12-26').currentStreak, 0);
+  assert.equal(calculateStreaks(dates, '2026-12-26').longestStreak, 4);
+
+  // Without referenceDate, evaluates against the latest date in the list
+  assert.equal(calculateStreaks(dates).currentStreak, 1);
+  assert.equal(calculateStreaks(dates).lastActiveDate, '2026-12-30');
 });
 
 test('calculateDailyTotals and calculateWeeklySummary ignore breaks and incomplete sessions', () => {
@@ -108,4 +131,8 @@ test('calculateDailyTotals and calculateWeeklySummary ignore breaks and incomple
     sessionCount: 1,
     habitsCompleted: 1,
   });
+
+  const focusStreak = calculateFocusStreak(sessions, '2026-12-25');
+  assert.equal(focusStreak.currentStreak, 1);
+  assert.equal(focusStreak.longestStreak, 1);
 });

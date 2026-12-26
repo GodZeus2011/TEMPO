@@ -120,7 +120,9 @@ export function calculateStreaks(
   dates: readonly ISODateString[],
   referenceDate?: ISODateString,
 ): StreakMetrics {
-  const sorted = normalizeDates(dates);
+  const filtered =
+    referenceDate !== undefined ? dates.filter((date) => date <= referenceDate) : dates;
+  const sorted = normalizeDates(filtered);
 
   if (sorted.length === 0) {
     return {
@@ -147,7 +149,10 @@ export function calculateStreaks(
   const lastActiveDate = sorted[sorted.length - 1];
   let currentStreak = 0;
 
-  const isActive = referenceDate === undefined || lastActiveDate === referenceDate;
+  const isActive =
+    referenceDate === undefined ||
+    lastActiveDate === referenceDate ||
+    lastActiveDate === addDays(referenceDate, -1);
 
   if (isActive) {
     currentStreak = 1;
