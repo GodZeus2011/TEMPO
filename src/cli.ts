@@ -31,11 +31,14 @@ import {
   renderTasksTable,
   renderWeeklyHeatmap,
   renderWeeklySummary,
+  runInteractiveMenu,
 } from './ui/index.ts';
 
 export interface CliIO {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  stdin?: NodeJS.ReadableStream;
+  isTTY?: boolean;
 }
 
 const DEFAULT_IO: CliIO = {
@@ -126,6 +129,7 @@ function formatHelp(): string {
     'Tempo - Terminal Habit & Focus Tracker',
     '',
     'Usage:',
+    '  node src/cli.ts                     Launch interactive TUI menu',
     '  node src/cli.ts <command> [options]',
     '',
     'Global Options:',
@@ -146,6 +150,7 @@ function formatHelp(): string {
     '  export --format csv|json [--out <file>]',
     '',
     'Examples:',
+    '  node src/cli.ts',
     '  node src/cli.ts habit add "Deep Work" --freq daily --target 90',
     '  node src/cli.ts habit done "Deep Work"',
     '  node src/cli.ts task add "Ship CLI" --priority high --est 4',
@@ -310,7 +315,7 @@ export async function runCli(
   const { positional, flags } = parseArgs(argv);
   const rawCommand = positional[0];
 
-  if (flags.has('help') || rawCommand === 'help' || rawCommand === undefined) {
+  if (flags.has('help') || rawCommand === 'help') {
     io.stdout(formatHelp());
     return 0;
   }
@@ -323,6 +328,26 @@ export async function runCli(
     const referenceDate = flags.has('date')
       ? validateISODate(flags.get('date')!, 'date')
       : toISODate(new Date());
+
+    if (rawCommand === undefined) {
+      return await runInteractiveMenu({
+        store,
+        referenceDate,
+        input: io.stdin ?? process.stdin,
+        write: (chunk) => {
+          if (io === DEFAULT_IO) {
+            process.stdout.write(chunk);
+          } else {
+            const clean = chunk.replace(/\n$/, '');
+            if (clean.length > 0) {
+              io.stdout(clean);
+            }
+          }
+        },
+        writeLine: io.stdout,
+        isTTY: io.isTTY,
+      });
+    }
 
     const loaded = await store.load();
     const tracker = new TempoTracker(loaded.data);

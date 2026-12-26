@@ -1,6 +1,20 @@
 import readline from 'node:readline';
-import type { ISODateString } from '../models/index.ts';
+import {
+  buildWeeklyHeatmapData,
+  calculateDailyTotals,
+  calculateFocusStreak,
+  calculateHabitCompletionRate,
+  calculateTaskCompletionRate,
+  calculateWeeklySummary,
+} from '../analytics/index.ts';
+import { ValidationError } from '../core/index.ts';
+import type { ISODateString, TempoStoreData } from '../models/index.ts';
 import type { JsonStore } from '../storage/index.ts';
+import {
+  formatDuration,
+  renderWeeklyHeatmap,
+  renderWeeklySummary,
+} from './formatters.ts';
 
 const ANSI_CLEAR = '\x1b[2J\x1b[H';
 const ANSI_HIDE_CURSOR = '\x1b[?25l';
@@ -400,6 +414,74 @@ class TerminalSession {
   }
 }
 
+function renderHomeHeader(
+  data: TempoStoreData,
+  referenceDate: ISODateString,
+  storePath: string,
+): string {
+  const daily = calculateDailyTotals(data.sessions, data.habits, [referenceDate])[0];
+  const todayMinutes = daily ? daily.focusMinutes : 0;
+  const focusStreak = calculateFocusStreak(data.sessions, referenceDate);
+  const activeTaskCount = data.tasks.filter((t) => t.status !== 'done').length;
+
+  return [
+    '==================================================',
+    '  TEMPO - Terminal Habit & Focus Tracker',
+    '==================================================',
+    `  Today: ${formatDuration(todayMinutes)} | Streak: ${focusStreak.currentStreak}d | Active Tasks: ${activeTaskCount}`,
+    `  Store: ${storePath}`,
+  ].join('\n');
+}
+
+async function handleSummary(
+  session: TerminalSession,
+  store: JsonStore,
+  referenceDate: ISODateString,
+): Promise<void> {
+  const loaded = await store.load();
+  const data = loaded.data;
+  const summary = calculateWeeklySummary(data.sessions, data.habits, referenceDate);
+  const focusStreak = calculateFocusStreak(data.sessions, referenceDate);
+  const habitRate = calculateHabitCompletionRate(data.habits, summary.weekStart, summary.weekEnd);
+  const taskRate = calculateTaskCompletionRate(data.tasks);
+  const heatmap = buildWeeklyHeatmapData(data.sessions, referenceDate);
+
+  session.clearScreen();
+  session.writeLine(renderWeeklySummary(summary, focusStreak, habitRate, taskRate));
+  session.writeLine('');
+  session.writeLine(renderWeeklyHeatmap(heatmap));
+  await session.waitForEnter();
+}
+
+async function handleExport(
+  session: TerminalSession,
+  store: JsonStore,
+): Promise<void> {
+  const format = await session.select<'csv' | 'json' | 'back'>(
+    'Export Data - Choose Format',
+    [
+      { value: 'csv', label: 'CSV', hint: 'Sessions spreadsheet' },
+      { value: 'json', label: 'JSON', hint: 'Full backup' },
+      { value: 'back', label: 'Back' },
+    ],
+    { allowEscapeBack: true },
+  );
+  if (format === null || format === 'back') {
+    return;
+  }
+
+  const defaultPath = format === 'csv' ? './tempo-sessions.csv' : './tempo-export.json';
+  const outPath = await session.promptText('Output file path', defaultPath);
+  if (outPath === null) {
+    return;
+  }
+
+  const loaded = await store.load();
+  const payload = await store.exportData(loaded.data, format, outPath);
+  session.writeLine(`Exported ${payload.recordCount} records to ${outPath}`);
+  await session.waitForEnter();
+}
+
 export async function runInteractiveMenu(options: InteractiveMenuOptions): Promise<number> {
   const input = options.input ?? process.stdin;
   const write = options.write ?? ((chunk: string) => {
@@ -415,12 +497,53 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
       : Boolean(readStream.isTTY) && typeof readStream.setRawMode === 'function';
 
   const session = new TerminalSession(input, write, writeLine, tty);
+  let lastError: string | undefined;
+
   try {
-    await session.select('Main Menu', [{ value: 'quit', label: 'Quit' }], {
-      allowQuitShortcut: true,
-    });
-    session.writeLine('Goodbye!');
-    return 0;
+    while (true) {
+      const loaded = await options.store.load();
+      const baseHeader = renderHomeHeader(
+        loaded.data,
+        options.referenceDate,
+        options.store.getFilePath(),
+      );
+      const header = lastError ? `${baseHeader}\n\nError: ${lastError}` : baseHeader;
+      lastError = undefined;
+
+      const choice = await session.select(
+        'Main Menu',
+        [
+          { value: 'summary', label: 'Summary & Heatmap' },
+          { value: 'export', label: 'Export Data' },
+          { value: 'quit', label: 'Quit' },
+        ],
+        { header, allowQuitShortcut: true },
+      );
+
+      if (choice === null || choice === 'quit') {
+        session.writeLine('Goodbye!');
+        return 0;
+      }
+
+      try {
+        switch (choice) {
+          case 'summary':
+            await handleSummary(session, options.store, options.referenceDate);
+            break;
+          case 'export':
+            await handleExport(session, options.store);
+            break;
+          default:
+            break;
+        }
+      } catch (error) {
+        if (error instanceof ValidationError) {
+          lastError = error.message;
+        } else {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+      }
+    }
   } finally {
     session.close();
   }
