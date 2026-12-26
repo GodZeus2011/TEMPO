@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { getDefaultDataPath, runCli } from '../src/cli.ts';
 
 async function invokeCli(
@@ -253,3 +255,54 @@ test('interactive menu non-TTY fallback adds habit, displays summary & heatmap, 
   });
 });
 
+test('interactive menu non-TTY logs session, runs instant timer, and exits cleanly on EOF', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+    const res = await invokeCli(
+      ['--data', dataPath, '--date', '2026-12-25'],
+      [
+        '4',  // Log Focus Session
+        '45', // minutes
+        '',   // optional notes (empty)
+        '',   // Press Enter
+        '1',  // Start Focus Timer
+        '1',  // 25 minutes
+        '',   // Press Enter
+        // EOF exits cleanly without hanging
+      ],
+    );
+
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, '');
+    assert.match(res.stdout, /Logged 45m work session on 2026-12-25/);
+    assert.match(res.stdout, /Completed and saved 25m focus session/);
+
+    const saved = JSON.parse(await readFile(dataPath, 'utf8'));
+    assert.equal(saved.sessions.length, 2);
+    assert.equal(saved.sessions[0].durationMinutes, 45);
+    assert.equal(saved.sessions[1].durationMinutes, 25);
+  });
+});
+
+test('bare node src/cli.ts subprocess works with piped stdin and exits 0', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+    const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const child = spawnSync(
+      process.execPath,
+      [cliPath, '--data', dataPath, '--date', '2026-12-25'],
+      {
+        input: '5\n\nq\n',
+        encoding: 'utf8',
+        timeout: 5000,
+      },
+    );
+
+    assert.equal(child.status, 0);
+    assert.equal(child.stderr, '');
+    assert.match(child.stdout, /TEMPO - Terminal Habit & Focus Tracker/);
+    assert.match(child.stdout, /Weekly Summary/);
+    assert.match(child.stdout, /Weekly Focus Heatmap/);
+    assert.match(child.stdout, /Goodbye!/);
+  });
+});
