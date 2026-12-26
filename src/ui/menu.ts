@@ -7,11 +7,27 @@ import {
   calculateTaskCompletionRate,
   calculateWeeklySummary,
 } from '../analytics/index.ts';
-import { ValidationError } from '../core/index.ts';
-import type { ISODateString, TempoStoreData } from '../models/index.ts';
+import {
+  TempoTracker,
+  ValidationError,
+  validateHabitFrequency,
+  validateNonEmptyText,
+  validatePositiveInteger,
+  validateTaskPriority,
+} from '../core/index.ts';
+import type {
+  Habit,
+  HabitFrequency,
+  ISODateString,
+  Task,
+  TaskPriority,
+  TempoStoreData,
+} from '../models/index.ts';
 import type { JsonStore } from '../storage/index.ts';
 import {
   formatDuration,
+  renderHabitsTable,
+  renderTasksTable,
   renderWeeklyHeatmap,
   renderWeeklySummary,
 } from './formatters.ts';
@@ -433,6 +449,251 @@ function renderHomeHeader(
   ].join('\n');
 }
 
+async function pickOptionalTask(
+  session: TerminalSession,
+  tasks: readonly Task[],
+): Promise<Task | undefined> {
+  if (tasks.length === 0) {
+    return undefined;
+  }
+  const options: MenuOption<string>[] = [
+    { value: '', label: 'None (no task)' },
+    ...tasks.map((task) => ({
+      value: task.id,
+      label: task.title,
+      hint: `${task.priority}, ${task.status}`,
+    })),
+  ];
+  const picked = await session.select('Link to a task?', options, { allowEscapeBack: true });
+  if (!picked) {
+    return undefined;
+  }
+  return tasks.find((t) => t.id === picked);
+}
+
+async function pickOptionalHabit(
+  session: TerminalSession,
+  habits: readonly Habit[],
+): Promise<Habit | undefined> {
+  const activeHabits = habits.filter((h) => !h.archived);
+  if (activeHabits.length === 0) {
+    return undefined;
+  }
+  const options: MenuOption<string>[] = [
+    { value: '', label: 'None (no habit)' },
+    ...activeHabits.map((habit) => ({
+      value: habit.id,
+      label: habit.name,
+      hint: `${habit.frequency}, ${habit.targetMinutesPerDay}m/day`,
+    })),
+  ];
+  const picked = await session.select('Link to a habit?', options, { allowEscapeBack: true });
+  if (!picked) {
+    return undefined;
+  }
+  return activeHabits.find((h) => h.id === picked);
+}
+
+async function handleHabitsMenu(
+  session: TerminalSession,
+  store: JsonStore,
+  referenceDate: ISODateString,
+): Promise<void> {
+  let notice: string | undefined;
+  while (true) {
+    const choice = await session.select(
+      'Habits',
+      [
+        { value: 'list', label: 'List Habits' },
+        { value: 'done', label: 'Mark Habit Done' },
+        { value: 'add', label: 'Add Habit' },
+        { value: 'back', label: 'Back' },
+      ],
+      { header: notice, allowEscapeBack: true },
+    );
+    notice = undefined;
+
+    if (choice === null || choice === 'back') {
+      return;
+    }
+
+    const loaded = await store.load();
+    const tracker = new TempoTracker(loaded.data);
+    const activeHabits = tracker.getData().habits.filter((h) => !h.archived);
+
+    if (choice === 'list') {
+      session.clearScreen();
+      if (activeHabits.length === 0) {
+        session.writeLine('No habits tracked yet.');
+      } else {
+        session.writeLine(renderHabitsTable(tracker.getData().habits, referenceDate));
+      }
+      await session.waitForEnter();
+      continue;
+    }
+
+    if (choice === 'done') {
+      if (activeHabits.length === 0) {
+        notice = 'No active habits to mark done yet.';
+        continue;
+      }
+      const habitId = await session.select(
+        'Select habit to mark done',
+        [
+          ...activeHabits.map((h) => ({
+            value: h.id,
+            label: h.name,
+            hint: `${h.frequency}, ${h.completions.length} done`,
+          })),
+          { value: '__back__', label: 'Back' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (!habitId || habitId === '__back__') {
+        continue;
+      }
+      const updated = tracker.logHabitCompletion(habitId, referenceDate);
+      await store.save(tracker.getData());
+      notice = `Marked habit "${updated.name}" done for ${referenceDate}.`;
+      session.writeLine(notice);
+      continue;
+    }
+
+    if (choice === 'add') {
+      const rawName = await session.promptText('Habit name');
+      if (rawName === null) {
+        return;
+      }
+      const name = validateNonEmptyText(rawName, 'name', 120);
+      const freqChoice = await session.select<HabitFrequency>(
+        'Frequency',
+        [
+          { value: 'daily', label: 'daily' },
+          { value: 'weekdays', label: 'weekdays' },
+          { value: 'weekly', label: 'weekly' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (freqChoice === null) {
+        continue;
+      }
+      const frequency = validateHabitFrequency(freqChoice);
+      const rawTarget = await session.promptText('Target minutes per day', '30');
+      if (rawTarget === null) {
+        return;
+      }
+      const targetMinutesPerDay = validatePositiveInteger(Number(rawTarget), 'target', 1440);
+      const habit = tracker.addHabit({ name, frequency, targetMinutesPerDay });
+      await store.save(tracker.getData());
+      notice = `Added habit "${habit.name}" (${habit.frequency}, ${habit.targetMinutesPerDay}m/day).`;
+      session.writeLine(notice);
+    }
+  }
+}
+
+async function handleTasksMenu(
+  session: TerminalSession,
+  store: JsonStore,
+): Promise<void> {
+  let notice: string | undefined;
+  while (true) {
+    const choice = await session.select(
+      'Tasks',
+      [
+        { value: 'list', label: 'List Tasks' },
+        { value: 'done', label: 'Mark Task Done' },
+        { value: 'add', label: 'Add Task' },
+        { value: 'back', label: 'Back' },
+      ],
+      { header: notice, allowEscapeBack: true },
+    );
+    notice = undefined;
+
+    if (choice === null || choice === 'back') {
+      return;
+    }
+
+    const loaded = await store.load();
+    const tracker = new TempoTracker(loaded.data);
+    const data = tracker.getData();
+
+    if (choice === 'list') {
+      session.clearScreen();
+      if (data.tasks.length === 0) {
+        session.writeLine('No tasks tracked yet.');
+      } else {
+        session.writeLine(renderTasksTable(data.tasks));
+      }
+      await session.waitForEnter();
+      continue;
+    }
+
+    if (choice === 'done') {
+      const openTasks = data.tasks.filter((t) => t.status !== 'done');
+      if (openTasks.length === 0) {
+        notice = 'No open tasks to mark done.';
+        continue;
+      }
+      const taskId = await session.select(
+        'Select task to mark done',
+        [
+          ...openTasks.map((t) => ({
+            value: t.id,
+            label: t.title,
+            hint: `${t.priority}, ${t.completedPomodoros}/${t.estimatedPomodoros}`,
+          })),
+          { value: '__back__', label: 'Back' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (!taskId || taskId === '__back__') {
+        continue;
+      }
+      const updated = tracker.updateTaskStatus(taskId, 'done');
+      await store.save(tracker.getData());
+      notice = `Completed task "${updated.title}".`;
+      session.writeLine(notice);
+      continue;
+    }
+
+    if (choice === 'add') {
+      const rawTitle = await session.promptText('Task title');
+      if (rawTitle === null) {
+        return;
+      }
+      const title = validateNonEmptyText(rawTitle, 'title', 160);
+      const priorityChoice = await session.select<TaskPriority>(
+        'Priority',
+        [
+          { value: 'high', label: 'high' },
+          { value: 'medium', label: 'medium' },
+          { value: 'low', label: 'low' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (priorityChoice === null) {
+        continue;
+      }
+      const priority = validateTaskPriority(priorityChoice);
+      const rawEst = await session.promptText('Estimated pomodoros', '1');
+      if (rawEst === null) {
+        return;
+      }
+      const estimatedPomodoros = validatePositiveInteger(Number(rawEst), 'est', 100);
+      const habit = await pickOptionalHabit(session, data.habits);
+      const task = tracker.addTask({
+        title,
+        priority,
+        estimatedPomodoros,
+        habitId: habit?.id,
+      });
+      await store.save(tracker.getData());
+      notice = `Added task "${task.title}" (${task.priority}, est ${task.estimatedPomodoros} pomodoros).`;
+      session.writeLine(notice);
+    }
+  }
+}
+
 async function handleSummary(
   session: TerminalSession,
   store: JsonStore,
@@ -513,6 +774,8 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
       const choice = await session.select(
         'Main Menu',
         [
+          { value: 'habits', label: 'Habits' },
+          { value: 'tasks', label: 'Tasks' },
           { value: 'summary', label: 'Summary & Heatmap' },
           { value: 'export', label: 'Export Data' },
           { value: 'quit', label: 'Quit' },
@@ -527,6 +790,12 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
 
       try {
         switch (choice) {
+          case 'habits':
+            await handleHabitsMenu(session, options.store, options.referenceDate);
+            break;
+          case 'tasks':
+            await handleTasksMenu(session, options.store);
+            break;
           case 'summary':
             await handleSummary(session, options.store, options.referenceDate);
             break;
