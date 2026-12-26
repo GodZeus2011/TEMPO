@@ -11,4 +11,8 @@ export {
   calculateStreaks,
   calculateHabitStreak,
   calculateFocusStreak,
+  calculateHabitCompletionRate,
+  calculateTaskCompletionRate,
+  computeHeatmapIntensity,
+  buildWeeklyHeatmapData,
 } from './metrics.ts';

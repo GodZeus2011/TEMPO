@@ -1,13 +1,19 @@
 import type {
+  CompletionMetrics,
   DailyTotal,
   FocusSession,
   Habit,
+  HeatmapCell,
+  HeatmapLevel,
   ISODateString,
   StreakMetrics,
+  Task,
+  WeeklyHeatmapData,
   WeeklySummary,
 } from '../models/index.ts';
 
 const MS_PER_DAY = 86_400_000;
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 export function parseISODate(date: ISODateString): Date {
   return new Date(`${date}T00:00:00.000Z`);
@@ -188,4 +194,108 @@ export function calculateFocusStreak(
     .filter((s) => s.phase === 'work' && s.completed)
     .map((s) => s.date);
   return calculateStreaks(activeDates, referenceDate);
+}
+
+export function calculateHabitCompletionRate(
+  habits: readonly Habit[],
+  startDate: ISODateString,
+  endDate: ISODateString,
+): CompletionMetrics {
+  if (startDate > endDate) {
+    return { completedCount: 0, totalCount: 0, rate: 0 };
+  }
+
+  const activeHabits = habits.filter((h) => !h.archived);
+  if (activeHabits.length === 0) {
+    return { completedCount: 0, totalCount: 0, rate: 0 };
+  }
+
+  const totalDays = diffDays(startDate, endDate) + 1;
+  let weekdayDays = 0;
+  for (let i = 0; i < totalDays; i += 1) {
+    const day = parseISODate(addDays(startDate, i)).getUTCDay();
+    if (day >= 1 && day <= 5) {
+      weekdayDays += 1;
+    }
+  }
+  const weeks = Math.max(1, Math.ceil(totalDays / 7));
+
+  let completedCount = 0;
+  let totalCount = 0;
+
+  for (const habit of activeHabits) {
+    const expected =
+      habit.frequency === 'daily'
+        ? totalDays
+        : habit.frequency === 'weekdays'
+          ? weekdayDays
+          : weeks;
+    const uniqueInRange = normalizeDates(habit.completions).filter(
+      (date) => date >= startDate && date <= endDate,
+    ).length;
+
+    totalCount += expected;
+    completedCount += Math.min(uniqueInRange, expected);
+  }
+
+  return {
+    completedCount,
+    totalCount,
+    rate: totalCount === 0 ? 0 : completedCount / totalCount,
+  };
+}
+
+export function calculateTaskCompletionRate(tasks: readonly Task[]): CompletionMetrics {
+  const totalCount = tasks.length;
+  if (totalCount === 0) {
+    return { completedCount: 0, totalCount: 0, rate: 0 };
+  }
+  const completedCount = tasks.filter((t) => t.status === 'done').length;
+  return {
+    completedCount,
+    totalCount,
+    rate: completedCount / totalCount,
+  };
+}
+
+export function computeHeatmapIntensity(minutes: number, maxMinutes: number): HeatmapLevel {
+  if (minutes <= 0 || maxMinutes <= 0) {
+    return 0;
+  }
+  const ratio = minutes / maxMinutes;
+  if (ratio <= 0.25) {
+    return 1;
+  }
+  if (ratio <= 0.5) {
+    return 2;
+  }
+  if (ratio <= 0.75) {
+    return 3;
+  }
+  return 4;
+}
+
+export function buildWeeklyHeatmapData(
+  sessions: readonly FocusSession[],
+  referenceDate: ISODateString,
+  scaleMaxMinutes?: number,
+): WeeklyHeatmapData {
+  const weekDates = getWeekDates(referenceDate);
+  const dailyTotals = calculateDailyTotals(sessions, [], weekDates);
+  const observedMax = Math.max(...dailyTotals.map((d) => d.focusMinutes), 0);
+  const maxMinutes = scaleMaxMinutes !== undefined ? scaleMaxMinutes : observedMax;
+
+  const cells: HeatmapCell[] = dailyTotals.map((day, index) => ({
+    date: day.date,
+    dayLabel: DAY_LABELS[index],
+    focusMinutes: day.focusMinutes,
+    level: computeHeatmapIntensity(day.focusMinutes, maxMinutes),
+  }));
+
+  return {
+    weekStart: weekDates[0],
+    weekEnd: weekDates[6],
+    maxMinutes,
+    cells,
+  };
 }
