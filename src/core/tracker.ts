@@ -145,6 +145,31 @@ export class TempoTracker {
     return { ...habit, completions: [...habit.completions] };
   }
 
+  removeHabit(habitId: string): Habit {
+    const index = this.data.habits.findIndex((h) => h.id === habitId);
+    if (index === -1) {
+      throw new ValidationError('habitId', `habit "${habitId}" not found`);
+    }
+    const [removed] = this.data.habits.splice(index, 1);
+    for (const task of this.data.tasks) {
+      if (task.habitId === habitId) {
+        delete task.habitId;
+      }
+    }
+    this.data.updatedAt = new Date().toISOString();
+    return { ...removed, completions: [...removed.completions] };
+  }
+
+  removeTask(taskId: string): Task {
+    const index = this.data.tasks.findIndex((t) => t.id === taskId);
+    if (index === -1) {
+      throw new ValidationError('taskId', `task "${taskId}" not found`);
+    }
+    const [removed] = this.data.tasks.splice(index, 1);
+    this.data.updatedAt = new Date().toISOString();
+    return { ...removed };
+  }
+
   addTask(input: AddTaskInput): Task {
     const nowDate = input.now ?? new Date();
     if (input.habitId !== undefined) {

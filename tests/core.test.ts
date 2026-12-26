@@ -226,3 +226,27 @@ test('TempoTracker logs habits, tasks, and sessions with deduplication and side 
     ValidationError,
   );
 });
+
+test('TempoTracker removes habits and tasks cleanly and unlinks tasks from deleted habits', () => {
+  const tracker = new TempoTracker();
+  const habit = tracker.addHabit({ name: 'Deep Work', frequency: 'daily', targetMinutesPerDay: 60 });
+  const linkedTask = tracker.addTask({ title: 'Linked Task', habitId: habit.id });
+  const otherTask = tracker.addTask({ title: 'Other Task' });
+
+  const removedHabit = tracker.removeHabit(habit.id);
+  assert.equal(removedHabit.id, habit.id);
+
+  const afterHabitRemoval = tracker.getData();
+  assert.equal(afterHabitRemoval.habits.length, 0);
+  const reloadedLinked = afterHabitRemoval.tasks.find((t) => t.id === linkedTask.id);
+  assert.ok(reloadedLinked);
+  assert.equal(reloadedLinked.habitId, undefined);
+  assert.equal(afterHabitRemoval.tasks.length, 2);
+
+  const removedTask = tracker.removeTask(otherTask.id);
+  assert.equal(removedTask.id, otherTask.id);
+  assert.equal(tracker.getData().tasks.length, 1);
+
+  assert.throws(() => tracker.removeHabit('missing'), ValidationError);
+  assert.throws(() => tracker.removeTask('missing'), ValidationError);
+});
