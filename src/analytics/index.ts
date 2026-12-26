@@ -8,4 +8,7 @@ export {
   normalizeDates,
   calculateDailyTotals,
   calculateWeeklySummary,
+  calculateStreaks,
+  calculateHabitStreak,
+  calculateFocusStreak,
 } from './metrics.ts';

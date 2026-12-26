@@ -3,6 +3,7 @@ import type {
   FocusSession,
   Habit,
   ISODateString,
+  StreakMetrics,
   WeeklySummary,
 } from '../models/index.ts';
 
@@ -113,4 +114,73 @@ export function calculateWeeklySummary(
     bestDay,
     days,
   };
+}
+
+export function calculateStreaks(
+  dates: readonly ISODateString[],
+  referenceDate?: ISODateString,
+): StreakMetrics {
+  const sorted = normalizeDates(dates);
+
+  if (sorted.length === 0) {
+    return {
+      currentStreak: 0,
+      longestStreak: 0,
+      totalActiveDays: 0,
+      lastActiveDate: null,
+    };
+  }
+
+  let longestStreak = 1;
+  let runLength = 1;
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (diffDays(sorted[i - 1], sorted[i]) === 1) {
+      runLength += 1;
+      if (runLength > longestStreak) {
+        longestStreak = runLength;
+      }
+    } else {
+      runLength = 1;
+    }
+  }
+
+  const lastActiveDate = sorted[sorted.length - 1];
+  let currentStreak = 0;
+
+  const isActive = referenceDate === undefined || lastActiveDate === referenceDate;
+
+  if (isActive) {
+    currentStreak = 1;
+    for (let i = sorted.length - 1; i > 0; i -= 1) {
+      if (diffDays(sorted[i - 1], sorted[i]) === 1) {
+        currentStreak += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  return {
+    currentStreak,
+    longestStreak,
+    totalActiveDays: sorted.length,
+    lastActiveDate,
+  };
+}
+
+export function calculateHabitStreak(
+  habit: Habit,
+  referenceDate?: ISODateString,
+): StreakMetrics {
+  return calculateStreaks(habit.completions, referenceDate);
+}
+
+export function calculateFocusStreak(
+  sessions: readonly FocusSession[],
+  referenceDate?: ISODateString,
+): StreakMetrics {
+  const activeDates = sessions
+    .filter((s) => s.phase === 'work' && s.completed)
+    .map((s) => s.date);
+  return calculateStreaks(activeDates, referenceDate);
 }
