@@ -541,6 +541,41 @@ class TerminalSession {
   }
 }
 
+export function renderHowToUseGuide(storePath: string): string {
+  return [
+    '==================================================',
+    '  HOW TO USE TEMPO',
+    '==================================================',
+    '',
+    'Quick Navigation:',
+    '  - Move highlight:  Up/Down arrows or k/j, then Enter',
+    '  - Jump directly:   Number keys (1-8)',
+    '  - Back / Quit:     Esc to go back, q to quit on home menu',
+    '',
+    'Pomodoro Timer:',
+    '  - Default cycle:   25m work -> 5m short break',
+    '  - Long break:      15m after 4 completed work cycles',
+    '  - Live controls:   Space or p to pause/resume',
+    '                     q or Ctrl+C to stop early & save partial time',
+    '',
+    'How Everything Fits Together:',
+    '  - Habits:          Recurring routines (daily, weekdays, weekly)',
+    '                     tracked with streaks and completion rates.',
+    '  - Tasks:           Prioritized work items with estimated pomodoros,',
+    '                     optionally linked to a habit.',
+    '  - Manual Logging:  Record focus sessions after the fact with optional',
+    '                     linked task, habit, and notes.',
+    '  - Summary/Heatmap: View weekly totals, streaks, completion rates,',
+    '                     and the 7-day ASCII focus heatmap.',
+    '  - Export Data:     Save sessions as CSV or a full store backup as JSON.',
+    '',
+    'Data Storage:',
+    '  - Default file:    ~/.tempo/tempo-data.json',
+    '  - Custom file:     Pass --data <path> when starting Tempo',
+    `  - Active store:    ${storePath}`,
+  ].join('\n');
+}
+
 function renderHomeHeader(
   data: TempoStoreData,
   referenceDate: ISODateString,
@@ -1084,6 +1119,7 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
           { value: 'log', label: 'Log Focus Session' },
           { value: 'summary', label: 'Summary & Heatmap' },
           { value: 'export', label: 'Export Data' },
+          { value: 'help', label: 'Help / How to Use' },
           { value: 'quit', label: 'Quit' },
         ],
         { header, allowQuitShortcut: true },
@@ -1113,6 +1149,11 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
             break;
           case 'export':
             await handleExport(session, options.store);
+            break;
+          case 'help':
+            session.clearScreen();
+            session.writeLine(renderHowToUseGuide(options.store.getFilePath()));
+            await session.waitForEnter();
             break;
           default:
             break;

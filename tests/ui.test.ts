@@ -13,6 +13,7 @@ import {
   formatDuration,
   formatPercent,
   renderHabitsTable,
+  renderHowToUseGuide,
   renderPomodoroBanner,
   renderProgressBar,
   renderTable,
@@ -140,4 +141,18 @@ test('renderPomodoroBanner, summary, heatmap, habits, and tasks render cleanly',
 
   const tasksOut = renderTasksTable(tasks);
   assert.match(tasksOut, /Ship CLI/);
+});
+
+test('renderHowToUseGuide includes navigation, Pomodoro, workflow, and storage path', () => {
+  const guide = renderHowToUseGuide('C:\\Users\\test\\.tempo\\tempo-data.json');
+  assert.match(guide, /HOW TO USE TEMPO/);
+  assert.match(guide, /Up\/Down arrows/);
+  assert.match(guide, /25m work/);
+  assert.match(guide, /5m short break/);
+  assert.match(guide, /15m after 4 completed work cycles/);
+  assert.match(guide, /Space or p/);
+  assert.match(guide, /Habits:/);
+  assert.match(guide, /Tasks:/);
+  assert.match(guide, /Export Data:/);
+  assert.match(guide, /tempo-data\.json/);
 });

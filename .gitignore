@@ -1,4 +1,8 @@
-﻿node_modules/
+node_modules/
+dist/
+.env
+.env.*
 *.csv
+*.bak
 tempo-data.json
 tempo-export.json

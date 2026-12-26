@@ -1,11 +1,26 @@
 {
-  "name": "tempo",
+  "name": "tempo-cli",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
-  "description": "Tempo - Terminal Habit & Focus Tracker (Node v22 native TypeScript)",
+  "description": "Tempo - Terminal Pomodoro timer, habit tracker, and focus analytics CLI",
+  "bin": {
+    "tempo": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
-    "start": "node src/cli.ts",
+    "build": "tsc",
+    "start": "node dist/cli.js",
+    "dev": "node src/cli.ts",
     "test": "node --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
   }
 }

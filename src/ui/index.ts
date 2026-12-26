@@ -11,5 +11,5 @@ export {
   renderTasksTable,
 } from './formatters.ts';
 
-export { runInteractiveMenu } from './menu.ts';
+export { runInteractiveMenu, renderHowToUseGuide } from './menu.ts';
 export type { InteractiveMenuOptions, MenuOption } from './menu.ts';
