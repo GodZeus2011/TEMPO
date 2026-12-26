@@ -8,6 +8,7 @@ import {
   calculateWeeklySummary,
 } from '../analytics/index.ts';
 import {
+  PomodoroTimer,
   TempoTracker,
   ValidationError,
   validateHabitFrequency,
@@ -25,8 +26,11 @@ import type {
 } from '../models/index.ts';
 import type { JsonStore } from '../storage/index.ts';
 import {
+  formatClock,
   formatDuration,
   renderHabitsTable,
+  renderPomodoroBanner,
+  renderProgressBar,
   renderTasksTable,
   renderWeeklyHeatmap,
   renderWeeklySummary,
@@ -414,6 +418,113 @@ class TerminalSession {
     }
   }
 
+  async runInteractiveTimer(
+    timer: PomodoroTimer,
+    minutes: number,
+    onComplete: (completedSession: NonNullable<ReturnType<PomodoroTimer['tick']>['completedSession']>) => Promise<void>,
+    onCancel: (elapsedSeconds: number) => Promise<void>,
+  ): Promise<void> {
+    const totalSeconds = minutes * 60;
+    let elapsedSeconds = 0;
+
+    if (!this.tty) {
+      this.writeLine(renderPomodoroBanner(timer.getState()));
+      const tickResult = timer.tick(totalSeconds);
+      if (tickResult.completedSession !== null) {
+        await onComplete(tickResult.completedSession);
+      }
+      this.writeLine(renderPomodoroBanner(tickResult.state));
+      return;
+    }
+
+    this.ensureKeypressEvents();
+    this.writeFn(ANSI_HIDE_CURSOR);
+    this.setRawMode(true);
+    this.input.resume();
+
+    const drawTimer = (): void => {
+      const state = timer.getState();
+      const lines = [
+        renderPomodoroBanner(state),
+        '',
+        `Elapsed: ${formatClock(elapsedSeconds)} / ${formatClock(totalSeconds)}`,
+        renderProgressBar(elapsedSeconds, totalSeconds, 28),
+        '',
+        `${ANSI_DIM}[Space/p] Pause/Resume   [q/Ctrl+C] Stop & save${ANSI_RESET}`,
+      ];
+      this.writeFn(`${ANSI_CLEAR}${lines.join('\n')}\n`);
+    };
+
+    drawTimer();
+
+    let settled = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const stopTimer = (): void => {
+          if (interval !== null) {
+            clearInterval(interval);
+            interval = null;
+          }
+          this.input.removeListener('keypress', onKeypress);
+        };
+
+        const finishWithError = (error: unknown): void => {
+          stopTimer();
+          reject(error);
+        };
+
+        const onKeypress = (str: string | undefined, key: KeypressInfo | undefined): void => {
+          if (settled) {
+            return;
+          }
+          const ch = (str ?? key?.sequence ?? '').toLowerCase();
+          if ((key?.ctrl && key.name === 'c') || ch === 'q') {
+            settled = true;
+            stopTimer();
+            onCancel(elapsedSeconds).then(resolve, finishWithError);
+            return;
+          }
+          if (key?.name === 'space' || ch === ' ' || ch === 'p') {
+            const current = timer.getState();
+            if (current.status === 'running') {
+              timer.pause();
+            } else if (current.status === 'paused') {
+              timer.resume();
+            }
+            drawTimer();
+          }
+        };
+
+        this.input.on('keypress', onKeypress);
+
+        interval = setInterval(() => {
+          if (settled) {
+            return;
+          }
+          const current = timer.getState();
+          if (current.status !== 'running') {
+            return;
+          }
+          elapsedSeconds += 1;
+          const result = timer.tick(1);
+          drawTimer();
+          if (result.completedSession !== null) {
+            settled = true;
+            stopTimer();
+            onComplete(result.completedSession).then(resolve, finishWithError);
+          }
+        }, 1000);
+      });
+    } finally {
+      if (interval !== null) {
+        clearInterval(interval);
+      }
+      this.setRawMode(false);
+      this.writeFn(ANSI_SHOW_CURSOR);
+    }
+  }
+
   close(): void {
     if (this.tty) {
       this.setRawMode(false);
@@ -492,6 +603,83 @@ async function pickOptionalHabit(
     return undefined;
   }
   return activeHabits.find((h) => h.id === picked);
+}
+
+async function handleTimerMenu(
+  session: TerminalSession,
+  store: JsonStore,
+  referenceDate: ISODateString,
+): Promise<void> {
+  const durationChoice = await session.select(
+    'Start Focus Timer - Choose Duration',
+    [
+      { value: '25', label: '25 minutes', hint: 'Classic Pomodoro' },
+      { value: '45', label: '45 minutes', hint: 'Deep Work' },
+      { value: '50', label: '50 minutes', hint: 'Extended Sprint' },
+      { value: 'custom', label: 'Custom duration' },
+      { value: 'back', label: 'Back' },
+    ],
+    { allowEscapeBack: true },
+  );
+
+  if (durationChoice === null || durationChoice === 'back') {
+    return;
+  }
+
+  let minutes: number;
+  if (durationChoice === 'custom') {
+    const raw = await session.promptText('Duration in minutes (1-180)', '25');
+    if (raw === null) {
+      return;
+    }
+    minutes = validatePositiveInteger(Number(raw), 'minutes', 180);
+  } else {
+    minutes = Number(durationChoice);
+  }
+
+  const loaded = await store.load();
+  const tracker = new TempoTracker(loaded.data);
+  const data = tracker.getData();
+
+  const task = await pickOptionalTask(session, data.tasks);
+  const habit = await pickOptionalHabit(session, data.habits);
+
+  const timer = new PomodoroTimer(
+    { ...data.config, workMinutes: minutes },
+    () => new Date(`${referenceDate}T12:00:00.000Z`),
+  );
+  timer.start({ taskId: task?.id, habitId: habit?.id, phase: 'work' });
+
+  await session.runInteractiveTimer(
+    timer,
+    minutes,
+    async (completedSession) => {
+      tracker.recordCompletedPomodoro(completedSession);
+      await store.save(tracker.getData());
+      session.writeLine(`Completed and saved ${minutes}m focus session.`);
+    },
+    async (elapsedSeconds) => {
+      if (elapsedSeconds > 0) {
+        const loggedMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
+        tracker.logSession({
+          phase: 'work',
+          durationMinutes: loggedMinutes,
+          completed: false,
+          date: referenceDate,
+          taskId: task?.id,
+          habitId: habit?.id,
+        });
+        await store.save(tracker.getData());
+        session.writeLine(
+          `Timer stopped after ${formatClock(elapsedSeconds)}. Saved partial session (${loggedMinutes}m).`,
+        );
+      } else {
+        session.writeLine('Timer cancelled before any elapsed time.');
+      }
+    },
+  );
+
+  await session.waitForEnter();
 }
 
 async function handleHabitsMenu(
@@ -810,6 +998,7 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
       const choice = await session.select(
         'Main Menu',
         [
+          { value: 'timer', label: 'Start Focus Timer' },
           { value: 'habits', label: 'Habits' },
           { value: 'tasks', label: 'Tasks' },
           { value: 'log', label: 'Log Focus Session' },
@@ -827,6 +1016,9 @@ export async function runInteractiveMenu(options: InteractiveMenuOptions): Promi
 
       try {
         switch (choice) {
+          case 'timer':
+            await handleTimerMenu(session, options.store, options.referenceDate);
+            break;
           case 'habits':
             await handleHabitsMenu(session, options.store, options.referenceDate);
             break;

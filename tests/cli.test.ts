@@ -224,13 +224,13 @@ test('interactive menu non-TTY fallback adds habit, displays summary & heatmap, 
     const res = await invokeCli(
       ['--data', dataPath, '--date', '2026-12-25'],
       [
-        '1',          // Habits
+        '2',          // Habits
         '3',          // Add Habit
         'Meditation', // name
         '1',          // daily
         '20',         // target minutes
         '4',          // Back to main menu
-        '4',          // Summary & Heatmap
+        '5',          // Summary & Heatmap
         '',           // Press Enter
         'q',          // Quit
       ],
