@@ -16,4 +16,4 @@ export { PomodoroTimer } from './pomodoro.ts';
 export type { StartTimerOptions, TickResult } from './pomodoro.ts';
 
 export { TempoTracker } from './tracker.ts';
-export type { AddHabitInput, AddTaskInput } from './tracker.ts';
+export type { AddHabitInput, AddTaskInput, LogSessionInput } from './tracker.ts';

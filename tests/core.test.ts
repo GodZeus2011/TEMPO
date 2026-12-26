@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   PomodoroTimer,
+  TempoTracker,
   ValidationError,
   validateActivePomodoroPhase,
   validateExportFormat,
@@ -147,4 +148,81 @@ test('PomodoroTimer enforces transitions across work, breaks, pause, resume, ski
   assert.equal(hardReset.phase, 'idle');
   assert.equal(hardReset.status, 'idle');
   assert.equal(hardReset.completedWorkCycles, 0);
+});
+
+test('TempoTracker logs habits, tasks, and sessions with deduplication and side effects', () => {
+  const tracker = new TempoTracker();
+  const habit = tracker.addHabit({
+    name: 'Deep Work',
+    frequency: 'daily',
+    targetMinutesPerDay: 60,
+  });
+
+  // Deduplicate and sort habit completion dates
+  tracker.logHabitCompletion(habit.id, '2026-12-24');
+  tracker.logHabitCompletion(habit.id, '2026-12-22');
+  const updatedHabit = tracker.logHabitCompletion(habit.id, '2026-12-24');
+  assert.deepEqual(updatedHabit.completions, ['2026-12-22', '2026-12-24']);
+
+  const task = tracker.addTask({
+    title: 'Implement core',
+    priority: 'high',
+    estimatedPomodoros: 3,
+    habitId: habit.id,
+  });
+  assert.equal(task.status, 'todo');
+
+  // Work session increments task completedPomodoros, promotes status, and logs habit date
+  tracker.logSession({
+    phase: 'work',
+    durationMinutes: 25,
+    date: '2026-12-23',
+    taskId: task.id,
+    habitId: habit.id,
+    notes: 'First sprint',
+  });
+
+  // Break session does not increment task pomodoros or add habit completion date
+  tracker.logSession({
+    phase: 'short_break',
+    durationMinutes: 5,
+    date: '2026-12-25',
+    taskId: task.id,
+    habitId: habit.id,
+  });
+
+  const snapshot = tracker.getData();
+  assert.equal(snapshot.tasks[0].completedPomodoros, 1);
+  assert.equal(snapshot.tasks[0].status, 'in_progress');
+  assert.deepEqual(snapshot.habits[0].completions, ['2026-12-22', '2026-12-23', '2026-12-24']);
+
+  const doneTask = tracker.updateTaskStatus(task.id, 'done', new Date('2026-12-25T10:00:00.000Z'));
+  assert.equal(doneTask.status, 'done');
+  assert.equal(doneTask.completedAt, '2026-12-25T10:00:00.000Z');
+
+  const reopened = tracker.updateTaskStatus(task.id, 'in_progress');
+  assert.equal(reopened.completedAt, undefined);
+
+  const archived = tracker.archiveHabit(habit.id);
+  assert.equal(archived.archived, true);
+
+  // Unknown references fail with ValidationError
+  assert.throws(() => tracker.logHabitCompletion('missing', '2026-12-25'), ValidationError);
+  assert.throws(
+    () => tracker.logSession({ durationMinutes: 25, taskId: 'missing' }),
+    ValidationError,
+  );
+  assert.throws(
+    () => tracker.recordCompletedPomodoro({
+      id: 'bad',
+      phase: 'work',
+      startedAt: '2026-12-25T09:00:00.000Z',
+      endedAt: '2026-12-25T09:25:00.000Z',
+      durationMinutes: 25,
+      completed: true,
+      date: '2026-12-25',
+      habitId: 'missing',
+    }),
+    ValidationError,
+  );
 });

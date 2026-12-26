@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { createEmptyStoreData } from '../models/index.ts';
 import type {
+  ActivePomodoroPhase,
+  FocusSession,
   Habit,
   HabitFrequency,
   ISODateString,
+  ISOTimestamp,
   Task,
   TaskPriority,
   TaskStatus,
@@ -12,6 +15,7 @@ import type {
 import {
   ValidationError,
   toISODate,
+  validateActivePomodoroPhase,
   validateHabitFrequency,
   validateISODate,
   validateNonEmptyText,
@@ -32,6 +36,19 @@ export interface AddTaskInput {
   priority?: TaskPriority;
   estimatedPomodoros?: number;
   habitId?: string;
+  now?: Date;
+}
+
+export interface LogSessionInput {
+  phase?: ActivePomodoroPhase;
+  durationMinutes: number;
+  startedAt?: ISOTimestamp;
+  endedAt?: ISOTimestamp;
+  date?: ISODateString;
+  completed?: boolean;
+  taskId?: string;
+  habitId?: string;
+  notes?: string;
   now?: Date;
 }
 
@@ -70,6 +87,27 @@ export class TempoTracker {
       throw new ValidationError('taskId', `task "${taskId}" not found`);
     }
     return task;
+  }
+
+  private applyWorkSessionSideEffects(session: FocusSession): void {
+    if (session.phase !== 'work' || !session.completed) {
+      return;
+    }
+    if (session.taskId !== undefined) {
+      const task = this.data.tasks.find((t) => t.id === session.taskId);
+      if (task) {
+        task.completedPomodoros += 1;
+        if (task.status === 'todo') {
+          task.status = 'in_progress';
+        }
+      }
+    }
+    if (session.habitId !== undefined) {
+      const habit = this.data.habits.find((h) => h.id === session.habitId);
+      if (habit) {
+        habit.completions = dedupeAndSortDates([...habit.completions, session.date]);
+      }
+    }
   }
 
   addHabit(input: AddHabitInput): Habit {
@@ -145,6 +183,79 @@ export class TempoTracker {
     }
     this.data.updatedAt = nowIso;
     return { ...task };
+  }
+
+  logSession(input: LogSessionInput): FocusSession {
+    const nowDate = input.now ?? new Date();
+    const phase = validateActivePomodoroPhase(input.phase ?? 'work');
+    const durationMinutes = validatePositiveInteger(input.durationMinutes, 'durationMinutes', 1440);
+    const date = input.date !== undefined ? validateISODate(input.date, 'date') : toISODate(nowDate);
+    const completed = input.completed ?? true;
+
+    if (input.taskId !== undefined) {
+      this.findTask(input.taskId);
+    }
+    if (input.habitId !== undefined) {
+      this.findHabit(input.habitId);
+    }
+
+    const endedAt =
+      input.endedAt ??
+      (input.date !== undefined ? `${date}T12:00:00.000Z` : nowDate.toISOString());
+    const startedAt =
+      input.startedAt ??
+      new Date(Date.parse(endedAt) - durationMinutes * 60_000).toISOString();
+
+    const session: FocusSession = {
+      id: randomUUID(),
+      phase,
+      startedAt,
+      endedAt,
+      durationMinutes,
+      completed,
+      date,
+    };
+    if (input.taskId !== undefined) {
+      session.taskId = input.taskId;
+    }
+    if (input.habitId !== undefined) {
+      session.habitId = input.habitId;
+    }
+    if (input.notes !== undefined) {
+      session.notes = validateNonEmptyText(input.notes, 'notes', 500);
+    }
+
+    this.data.sessions.push(session);
+    this.applyWorkSessionSideEffects(session);
+    this.data.updatedAt = nowDate.toISOString();
+    return { ...session };
+  }
+
+  recordCompletedPomodoro(session: FocusSession): FocusSession {
+    const phase = validateActivePomodoroPhase(session.phase);
+    const durationMinutes = validatePositiveInteger(
+      session.durationMinutes,
+      'durationMinutes',
+      1440,
+    );
+    const date = validateISODate(session.date, 'date');
+    if (session.taskId !== undefined) {
+      this.findTask(session.taskId);
+    }
+    if (session.habitId !== undefined) {
+      this.findHabit(session.habitId);
+    }
+
+    const recorded: FocusSession = {
+      ...session,
+      phase,
+      durationMinutes,
+      date,
+    };
+    this.data.sessions.push(recorded);
+    this.applyWorkSessionSideEffects(recorded);
+    this.data.updatedAt = new Date().toISOString();
+    return { ...recorded };
   }
 
   getData(): TempoStoreData {
