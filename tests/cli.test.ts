@@ -50,8 +50,11 @@ test('--help lists all supported commands and examples without --demo', async ()
   const res = await invokeCli(['--help']);
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
+  assert.doesNotMatch(res.stdout, /--demo/);
   assert.match(res.stdout, /habit add/);
+  assert.match(res.stdout, /habit remove/);
   assert.match(res.stdout, /task add/);
+  assert.match(res.stdout, /task remove/);
   assert.match(res.stdout, /log <minutes>/);
   assert.match(res.stdout, /timer start/);
   assert.match(res.stdout, /summary/);
@@ -217,6 +220,51 @@ test('error paths return exit code 1 with descriptive stderr messages', async ()
     assert.equal(res.code, 1);
     assert.match(res.stderr, /format/);
 
+    res = await invokeCli(['habit', 'remove', 'Nonexistent Habit', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /not found/i);
+
+    res = await invokeCli(['task', 'remove', 'Nonexistent Task', '--data', dataPath]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /not found/i);
+  });
+});
+
+test('CLI habit remove and task remove support aliases and unlink tasks', async () => {
+  await withTempDir(async (dir) => {
+    const dataPath = path.join(dir, 'tempo-data.json');
+
+    await invokeCli(['habit', 'add', 'Habit A', '--data', dataPath]);
+    await invokeCli(['habit', 'add', 'Habit B', '--data', dataPath]);
+    await invokeCli(['habit', 'add', 'Habit C', '--data', dataPath]);
+    await invokeCli(['task', 'add', 'Linked Task', '--habit', 'Habit A', '--data', dataPath]);
+    await invokeCli(['task', 'add', 'Task B', '--data', dataPath]);
+    await invokeCli(['task', 'add', 'Task C', '--data', dataPath]);
+
+    let res = await invokeCli(['habit', 'remove', 'Habit A', '--data', dataPath]);
+    assert.equal(res.code, 0);
+    assert.match(res.stdout, /Removed habit "Habit A"/);
+
+    res = await invokeCli(['habit', 'delete', 'Habit B', '--data', dataPath]);
+    assert.equal(res.code, 0);
+
+    res = await invokeCli(['habit', 'rm', 'Habit C', '--data', dataPath]);
+    assert.equal(res.code, 0);
+
+    let saved = JSON.parse(await readFile(dataPath, 'utf8'));
+    assert.equal(saved.habits.length, 0);
+    assert.equal(saved.tasks[0].title, 'Linked Task');
+    assert.equal(saved.tasks[0].habitId, undefined);
+
+    res = await invokeCli(['task', 'remove', 'Linked Task', '--data', dataPath]);
+    assert.equal(res.code, 0);
+    res = await invokeCli(['task', 'delete', 'Task B', '--data', dataPath]);
+    assert.equal(res.code, 0);
+    res = await invokeCli(['task', 'rm', 'Task C', '--data', dataPath]);
+    assert.equal(res.code, 0);
+
+    saved = JSON.parse(await readFile(dataPath, 'utf8'));
+    assert.equal(saved.tasks.length, 0);
   });
 });
 
@@ -231,7 +279,7 @@ test('interactive menu non-TTY fallback adds habit, displays summary & heatmap, 
         'Meditation', // name
         '1',          // daily
         '20',         // target minutes
-        '4',          // Back to main menu
+        '5',          // Back to main menu
         '5',          // Summary & Heatmap
         '',           // Press Enter
         'q',          // Quit

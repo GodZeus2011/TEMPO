@@ -1,3 +1,5 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -141,9 +143,11 @@ function formatHelp(): string {
     '  habit add "<name>" --freq daily|weekdays|weekly --target <minutes>',
     '  habit done "<name>"',
     '  habit list',
+    '  habit remove "<name|id>"            (aliases: delete, rm)',
     '  task add "<title>" --priority high|medium|low --est <pomodoros> [--habit "<name>"]',
     '  task done "<title>"',
     '  task list',
+    '  task remove "<title|id>"            (aliases: delete, rm)',
     '  log <minutes> [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--phase work|short_break|long_break]',
     '  timer start [minutes] [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--dry-run]',
     '  summary',
@@ -153,7 +157,9 @@ function formatHelp(): string {
     '  node src/cli.ts',
     '  node src/cli.ts habit add "Deep Work" --freq daily --target 90',
     '  node src/cli.ts habit done "Deep Work"',
+    '  node src/cli.ts habit remove "Deep Work"',
     '  node src/cli.ts task add "Ship CLI" --priority high --est 4',
+    '  node src/cli.ts task remove "Ship CLI"',
     '  node src/cli.ts log 50 --task "Ship CLI" --habit "Deep Work" --notes "Focused sprint"',
     '  node src/cli.ts timer start 25 --task "Ship CLI"',
     '  node src/cli.ts summary',
@@ -386,7 +392,15 @@ export async function runCli(
           }
           return 0;
         }
-        throw new ValidationError('habit', 'usage: habit <add|done|list>');
+        if (subcommand === 'remove' || subcommand === 'delete' || subcommand === 'rm') {
+          const query = positional.slice(2).join(' ');
+          const habit = findHabitByNameOrId(tracker.getData().habits, query, true);
+          tracker.removeHabit(habit.id);
+          await store.save(tracker.getData());
+          io.stdout(`Removed habit "${habit.name}"`);
+          return 0;
+        }
+        throw new ValidationError('habit', 'usage: habit <add|done|list|remove>');
       }
       case 'task': {
         const subcommand = positional[1];
@@ -430,7 +444,15 @@ export async function runCli(
           }
           return 0;
         }
-        throw new ValidationError('task', 'usage: task <add|done|list>');
+        if (subcommand === 'remove' || subcommand === 'delete' || subcommand === 'rm') {
+          const query = positional.slice(2).join(' ');
+          const task = findTaskByNameOrId(tracker.getData().tasks, query);
+          tracker.removeTask(task.id);
+          await store.save(tracker.getData());
+          io.stdout(`Removed task "${task.title}"`);
+          return 0;
+        }
+        throw new ValidationError('task', 'usage: task <add|done|list|remove>');
       }
       case 'log': {
         const durationMinutes = validatePositiveInteger(
@@ -514,12 +536,19 @@ export async function runCli(
   }
 }
 
+function resolveEntryUrl(entryPath: string): string {
+  try {
+    return pathToFileURL(realpathSync(entryPath)).href;
+  } catch {
+    return pathToFileURL(path.resolve(entryPath)).href;
+  }
+}
+
 const isDirectRun =
   process.argv[1] !== undefined &&
   (process.platform === 'win32'
-    ? pathToFileURL(path.resolve(process.argv[1])).href.toLowerCase() ===
-      import.meta.url.toLowerCase()
-    : pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url);
+    ? resolveEntryUrl(process.argv[1]).toLowerCase() === import.meta.url.toLowerCase()
+    : resolveEntryUrl(process.argv[1]) === import.meta.url);
 
 if (isDirectRun) {
   const exitCode = await runCli(process.argv.slice(2));

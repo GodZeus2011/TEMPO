@@ -695,6 +695,7 @@ async function handleHabitsMenu(
         { value: 'list', label: 'List Habits' },
         { value: 'done', label: 'Mark Habit Done' },
         { value: 'add', label: 'Add Habit' },
+        { value: 'remove', label: 'Remove Habit' },
         { value: 'back', label: 'Back' },
       ],
       { header: notice, allowEscapeBack: true },
@@ -775,6 +776,45 @@ async function handleHabitsMenu(
       await store.save(tracker.getData());
       notice = `Added habit "${habit.name}" (${habit.frequency}, ${habit.targetMinutesPerDay}m/day).`;
       session.writeLine(notice);
+      continue;
+    }
+
+    if (choice === 'remove') {
+      if (activeHabits.length === 0) {
+        notice = 'No active habits to remove.';
+        continue;
+      }
+      const habitId = await session.select(
+        'Select habit to remove',
+        [
+          ...activeHabits.map((h) => ({
+            value: h.id,
+            label: h.name,
+            hint: `${h.frequency}, ${h.completions.length} done`,
+          })),
+          { value: '__back__', label: 'Back' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (!habitId || habitId === '__back__') {
+        continue;
+      }
+      const target = activeHabits.find((h) => h.id === habitId);
+      if (!target) {
+        continue;
+      }
+      const answer = await session.promptText(`Remove habit "${target.name}"? (y/N)`, 'n');
+      if (answer === null) {
+        return;
+      }
+      if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
+        tracker.removeHabit(target.id);
+        await store.save(tracker.getData());
+        notice = `Removed habit "${target.name}".`;
+      } else {
+        notice = 'Removal cancelled.';
+      }
+      session.writeLine(notice);
     }
   }
 }
@@ -791,6 +831,7 @@ async function handleTasksMenu(
         { value: 'list', label: 'List Tasks' },
         { value: 'done', label: 'Mark Task Done' },
         { value: 'add', label: 'Add Task' },
+        { value: 'remove', label: 'Remove Task' },
         { value: 'back', label: 'Back' },
       ],
       { header: notice, allowEscapeBack: true },
@@ -877,6 +918,45 @@ async function handleTasksMenu(
       });
       await store.save(tracker.getData());
       notice = `Added task "${task.title}" (${task.priority}, est ${task.estimatedPomodoros} pomodoros).`;
+      session.writeLine(notice);
+      continue;
+    }
+
+    if (choice === 'remove') {
+      if (data.tasks.length === 0) {
+        notice = 'No tasks to remove.';
+        continue;
+      }
+      const taskId = await session.select(
+        'Select task to remove',
+        [
+          ...data.tasks.map((t) => ({
+            value: t.id,
+            label: t.title,
+            hint: `${t.priority}, ${t.status}`,
+          })),
+          { value: '__back__', label: 'Back' },
+        ],
+        { allowEscapeBack: true },
+      );
+      if (!taskId || taskId === '__back__') {
+        continue;
+      }
+      const target = data.tasks.find((t) => t.id === taskId);
+      if (!target) {
+        continue;
+      }
+      const answer = await session.promptText(`Remove task "${target.title}"? (y/N)`, 'n');
+      if (answer === null) {
+        return;
+      }
+      if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
+        tracker.removeTask(target.id);
+        await store.save(tracker.getData());
+        notice = `Removed task "${target.title}".`;
+      } else {
+        notice = 'Removal cancelled.';
+      }
       session.writeLine(notice);
     }
   }
