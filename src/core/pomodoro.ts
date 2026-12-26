@@ -209,4 +209,87 @@ export class PomodoroTimer {
       completedSession: session,
     };
   }
+
+  advance(autoStart = false): PomodoroState {
+    const nextPhase = this.getNextPhase();
+    const totalSeconds = this.getPhaseSeconds(nextPhase);
+    const nowIso = this.now().toISOString();
+
+    const nextState: PomodoroState = {
+      phase: nextPhase,
+      status: autoStart ? 'running' : 'idle',
+      remainingSeconds: totalSeconds,
+      totalSeconds,
+      completedWorkCycles: this.state.completedWorkCycles,
+      updatedAt: nowIso,
+    };
+
+    if (autoStart) {
+      nextState.startedAt = nowIso;
+    }
+    if (this.state.activeTaskId !== undefined) {
+      nextState.activeTaskId = this.state.activeTaskId;
+    }
+    if (this.state.activeHabitId !== undefined) {
+      nextState.activeHabitId = this.state.activeHabitId;
+    }
+
+    this.state = nextState;
+    return this.getState();
+  }
+
+  skip(): PomodoroState {
+    const nextPhase: ActivePomodoroPhase =
+      this.state.phase === 'short_break' || this.state.phase === 'long_break'
+        ? 'work'
+        : 'short_break';
+    const totalSeconds = this.getPhaseSeconds(nextPhase);
+    const nowIso = this.now().toISOString();
+
+    const nextState: PomodoroState = {
+      phase: nextPhase,
+      status: 'idle',
+      remainingSeconds: totalSeconds,
+      totalSeconds,
+      completedWorkCycles: this.state.completedWorkCycles,
+      updatedAt: nowIso,
+    };
+    if (this.state.activeTaskId !== undefined) {
+      nextState.activeTaskId = this.state.activeTaskId;
+    }
+    if (this.state.activeHabitId !== undefined) {
+      nextState.activeHabitId = this.state.activeHabitId;
+    }
+
+    this.state = nextState;
+    return this.getState();
+  }
+
+  reset(fullReset = false): PomodoroState {
+    const nowDate = this.now();
+    if (fullReset) {
+      this.state = createInitialPomodoroState(this.config, nowDate);
+      return this.getState();
+    }
+
+    const totalSeconds =
+      this.state.phase === 'idle' ? this.config.workMinutes * 60 : this.getPhaseSeconds(this.state.phase);
+    const nextState: PomodoroState = {
+      phase: this.state.phase,
+      status: 'idle',
+      remainingSeconds: totalSeconds,
+      totalSeconds,
+      completedWorkCycles: this.state.completedWorkCycles,
+      updatedAt: nowDate.toISOString(),
+    };
+    if (this.state.activeTaskId !== undefined) {
+      nextState.activeTaskId = this.state.activeTaskId;
+    }
+    if (this.state.activeHabitId !== undefined) {
+      nextState.activeHabitId = this.state.activeHabitId;
+    }
+
+    this.state = nextState;
+    return this.getState();
+  }
 }
