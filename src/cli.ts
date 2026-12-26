@@ -2,9 +2,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  buildWeeklyHeatmapData,
+  calculateFocusStreak,
+  calculateHabitCompletionRate,
+  calculateTaskCompletionRate,
+  calculateWeeklySummary,
+} from './analytics/index.ts';
+import {
   TempoTracker,
   ValidationError,
   toISODate,
+  validateActivePomodoroPhase,
+  validateExportFormat,
   validateHabitFrequency,
   validateISODate,
   validateNonEmptyText,
@@ -13,7 +22,12 @@ import {
 } from './core/index.ts';
 import type { Habit, Task } from './models/index.ts';
 import { JsonStore } from './storage/index.ts';
-import { renderHabitsTable, renderTasksTable } from './ui/index.ts';
+import {
+  renderHabitsTable,
+  renderTasksTable,
+  renderWeeklyHeatmap,
+  renderWeeklySummary,
+} from './ui/index.ts';
 
 export interface CliIO {
   stdout: (text: string) => void;
@@ -122,11 +136,17 @@ function formatHelp(): string {
     '  task add "<title>" --priority high|medium|low --est <pomodoros> [--habit "<name>"]',
     '  task done "<title>"',
     '  task list',
+    '  log <minutes> [--task "<title>"] [--habit "<name>"] [--notes "<text>"] [--phase work|short_break|long_break]',
+    '  summary',
+    '  export --format csv|json [--out <file>]',
     '',
     'Examples:',
     '  node src/cli.ts habit add "Deep Work" --freq daily --target 90',
     '  node src/cli.ts habit done "Deep Work"',
     '  node src/cli.ts task add "Ship CLI" --priority high --est 4',
+    '  node src/cli.ts log 50 --task "Ship CLI" --habit "Deep Work" --notes "Focused sprint"',
+    '  node src/cli.ts summary',
+    '  node src/cli.ts export --format csv --out sessions.csv',
   ].join('\n');
 }
 
@@ -233,6 +253,60 @@ export async function runCli(
           return 0;
         }
         throw new ValidationError('task', 'usage: task <add|done|list>');
+      }
+      case 'log': {
+        const durationMinutes = validatePositiveInteger(
+          Number(positional[1]),
+          'minutes',
+          1440,
+        );
+        const phase = validateActivePomodoroPhase(flags.get('phase') ?? 'work');
+        const data = tracker.getData();
+        const task = flags.has('task')
+          ? findTaskByNameOrId(data.tasks, flags.get('task')!)
+          : undefined;
+        const habit = flags.has('habit')
+          ? findHabitByNameOrId(data.habits, flags.get('habit')!)
+          : undefined;
+        const notes = flags.get('notes');
+        const session = tracker.logSession({
+          phase,
+          durationMinutes,
+          date: referenceDate,
+          taskId: task?.id,
+          habitId: habit?.id,
+          notes,
+        });
+        await store.save(tracker.getData());
+        io.stdout(`Logged ${session.durationMinutes}m ${session.phase} session on ${session.date}`);
+        return 0;
+      }
+      case 'summary': {
+        const data = tracker.getData();
+        const summary = calculateWeeklySummary(data.sessions, data.habits, referenceDate);
+        const focusStreak = calculateFocusStreak(data.sessions, referenceDate);
+        const habitRate = calculateHabitCompletionRate(
+          data.habits,
+          summary.weekStart,
+          summary.weekEnd,
+        );
+        const taskRate = calculateTaskCompletionRate(data.tasks);
+        const heatmap = buildWeeklyHeatmapData(data.sessions, referenceDate);
+        io.stdout(renderWeeklySummary(summary, focusStreak, habitRate, taskRate));
+        io.stdout('');
+        io.stdout(renderWeeklyHeatmap(heatmap));
+        return 0;
+      }
+      case 'export': {
+        const format = validateExportFormat(flags.get('format') ?? positional[1] ?? 'json');
+        const outPath = flags.get('out');
+        const payload = await store.exportData(tracker.getData(), format, outPath);
+        if (outPath !== undefined) {
+          io.stdout(`Exported ${payload.recordCount} records to ${path.resolve(outPath)}`);
+        } else {
+          io.stdout(payload.content);
+        }
+        return 0;
       }
       default: {
         io.stderr(`Unknown command: ${rawCommand}`);
