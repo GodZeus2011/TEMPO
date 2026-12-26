@@ -59,6 +59,18 @@ export function validateISODate(value: string, field = 'date'): ISODateString {
   if (typeof value !== 'string' || !ISO_DATE_PATTERN.test(value)) {
     throw new ValidationError(field, 'must match YYYY-MM-DD');
   }
+  const [yearStr, monthStr, dayStr] = value.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day
+  ) {
+    throw new ValidationError(field, `invalid calendar date "${value}"`);
+  }
   return value;
 }
 
