@@ -11,3 +11,6 @@ export {
   validateExportFormat,
   validatePomodoroConfig,
 } from './validation.ts';
+
+export { PomodoroTimer } from './pomodoro.ts';
+export type { StartTimerOptions, TickResult } from './pomodoro.ts';
