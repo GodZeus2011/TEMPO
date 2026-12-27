@@ -2,6 +2,10 @@
 
 A local, minimalistic CLI habit tracker, task manager, and focus timer built to maximize productivity.
 
+## Demo
+
+<!-- Drag and drop your screenshot here in the GitHub editor to auto-insert the image link -->
+
 ## Why I Built This
 
 Most productivity tools are bloated, buried behind accounts, or stuck in heavy browser tabs that end up being a distraction themselves. I wanted a fast, keyboard-first tool that lives right in the terminal, keeps all data locally in a single JSON file, and combines daily habits, tasks, streaks, heatmaps, and a live focus timer without getting in the way.
@@ -25,7 +29,7 @@ Most productivity tools are bloated, buried behind accounts, or stuck in heavy b
 ### Local
 
 ```bash
-git clone https://github.com/GodZeus2011/TEMPO.git
+git clone [https://github.com/GodZeus2011/TEMPO.git](https://github.com/GodZeus2011/TEMPO.git)
 cd TEMPO
 npm install
 npm run build
