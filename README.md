@@ -4,7 +4,7 @@ A local, minimalistic CLI habit tracker, task manager, and focus timer built to 
 
 ## Demo
 
-<!-- Drag and drop your screenshot here in the GitHub editor to auto-insert the image link -->
+<img width="361" height="259" alt="Screenshot 2026-12-27 004520" src="https://github.com/user-attachments/assets/3b82b987-19ce-4058-b12b-9350b26ca144" />
 
 ## Why I Built This
 
